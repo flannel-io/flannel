@@ -143,3 +143,58 @@ Troubleshooting
 * `ip xfrm policy` can be used to show the installed policies. Flannel installs three policies for each host it connects to. 
 
 Flannel will not restore policies that are manually deleted (unless flannel is restarted). It will also not delete stale policies on startup. They can be removed by rebooting your host or by removing all ipsec state with `ip xfrm state flush && ip xfrm policy flush` and restarting flannel.
+
+### Tailscale
+
+Use a [Tailscale](https://tailscale.com) tailnet as the transport between nodes.
+Tailscale uses WireGuard under the hood and handles NAT traversal, encryption
+and key management; flannel only advertises each node's pod CIDR as a subnet
+route and lets Tailscale route packets between nodes.
+
+This backend requires that `tailscaled` is already running and logged in on
+every node; flannel never joins the tailnet or handles auth keys. It is
+Linux-only.
+
+Prerequisites:
+
+* `tailscaled` running and the node joined to the tailnet (`tailscale up`).
+  The `tailscale` CLI must be available to `flanneld` (in `PATH`, or set
+  `TailscaleBin`). When `flanneld` runs in a container, the container needs
+  host networking so `tailscale0` is visible, plus access to the `tailscaled`
+  socket (for example, mount `/var/run/tailscale/tailscaled.sock`).
+* IP forwarding enabled on the node:
+  `net.ipv4.ip_forward=1` and `net.ipv6.conf.all.forwarding=1`.
+* The flannel `Network` (and `IPv6Network`) must not overlap the tailnet
+  ranges `100.64.0.0/10` or `fd7a:115c:a1e0::/48`.
+* Advertised subnet routes must be approved on the tailnet. To automate this,
+  configure an `autoApprovers` ACL for the pod CIDR, for example:
+
+  ```json
+  {
+    "autoApprovers": {
+      "routes": {
+        "10.244.0.0/16": ["tag:k8s"]
+      }
+    }
+  }
+  ```
+
+  Without an `autoApprovers` rule, approve the routes in the Tailscale admin
+  console after the nodes start advertising them.
+
+Type and options:
+
+* `Type` (string): `tailscale`
+* `AdvertiseRoutes` (Boolean): Advertise this node's flannel pod CIDR as a
+  tailnet subnet route. Defaults to `true`. When `false`, flannel does not
+  modify tailscale preferences and routing must be managed externally.
+* `AcceptRoutes` (Boolean): Accept subnet routes advertised by other tailnet
+  nodes so peer pod CIDRs are installed by Tailscale. Defaults to `true`.
+  This is required for pod-to-pod traffic across nodes.
+* `MTU` (number): MTU for the pod network. Defaults to the `tailscale0`
+  interface MTU (typically `1280`).
+* `TailscaleBin` (string): Path to the `tailscale` CLI. Defaults to the first
+  `tailscale` found in `PATH`.
+
+The backend is compatible with Headscale because it only uses the standard
+`tailscale` CLI.
