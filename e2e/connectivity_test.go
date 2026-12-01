@@ -45,6 +45,12 @@ var backendSpecs = []backendSpec{
 }
 
 var _ = Describe("flannel backends", func() {
+	if tailscaleEnabled() {
+		// The tailscale spec runs in isolation; mixing it with other backends
+		// would leave tailscale0 routes installed in the shared cluster.
+		return
+	}
+
 	for i := range backendSpecs {
 		spec := backendSpecs[i]
 
@@ -91,6 +97,10 @@ var _ = Describe("flannel backends", func() {
 })
 
 var _ = Describe("flannel dual-stack backends", func() {
+	if tailscaleEnabled() {
+		return
+	}
+
 	for i := range backendSpecs {
 		spec := backendSpecs[i]
 		if !spec.supportsIPv6 {
@@ -144,7 +154,45 @@ func prepareTest(ctx context.Context, kc *kindCluster, backend, cniDelegate stri
 
 	By("waiting for coredns to be ready")
 	Expect(kc.waitForCoreDNS(ctx, 5*time.Minute)).To(Succeed())
+
+	if backend == "tailscale" {
+		By("approving tailscale subnet routes")
+		Expect(kc.approveTailscaleRoutes(ctx)).To(Succeed())
+	}
 }
+
+// The tailscale suite is gated behind E2E_TAILSCALE=1 because it requires a
+// Headscale control server and a tailscaled daemon on every node. It runs in
+// isolation from the standard matrix (see the guards above) so that the
+// tailscale0 routes it installs cannot interfere with other backends.
+var _ = Describe("flannel tailscale backend", func() {
+	if !tailscaleEnabled() {
+		return
+	}
+
+	Context("tailscale", Ordered, func() {
+		BeforeAll(func() {
+			if enableIPv6 {
+				Skip("tailscale e2e runs on the IPv4-only matrix")
+			}
+		})
+
+		AfterEach(func(ctx SpecContext) {
+			if CurrentSpecReport().Failed() {
+				sharedCluster.dumpDebugInfo(ctx)
+			}
+		})
+
+		It("provides pod-to-pod connectivity over the tailnet", func(ctx SpecContext) {
+			prepareTest(ctx, sharedCluster, "tailscale", false, false)
+			pings(ctx, sharedCluster)
+			// Tailscale installs its own FORWARD chains, so assert flannel's
+			// rules tolerantly rather than comparing the whole chain.
+			sharedCluster.checkFlannelRulesAllowForeign(ctx)
+			Expect(sharedCluster.deleteFlannel(ctx)).To(Succeed())
+		})
+	})
+})
 
 // sameNodeService checks that a pod can reach a ClusterIP service whose only
 // endpoint runs on the same node. With the bridge delegate and kube-proxy in

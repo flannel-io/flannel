@@ -423,12 +423,6 @@ if ! docker info >/dev/null 2>&1; then echo DOCKERD_FAILED; tail -40 /var/log/do
 
 rm -rf /workspace && mkdir -p /workspace && cp -a /src/. /workspace/
 
-# Preload multitool into the kind nodes (see note below). Patch only the
-# ephemeral /workspace copy; the repo on the host is untouched.
-sed -i "s/\[\]string{flannelImage, iperf3Image}/[]string{flannelImage, iperf3Image, multitoolImage}/" \
-  /workspace/e2e/cluster.go
-grep -n "flannelImage, iperf3Image, multitoolImage" /workspace/e2e/cluster.go
-
 cd /workspace
 export ARCH=arm64 IP_FAMILY=ipv4 TAG=$(git describe --tags --always)
 echo "TAG=$TAG ARCH=$ARCH"
@@ -436,20 +430,17 @@ make kind-e2e-test
 '
 ```
 
-### Why the `multitool` preload patch?
+### Image preloading
 
-The suite's `createCluster` loads only the flannel and iperf3 images into the
-kind nodes. `multitool` is normally pulled by each node's kubelet on first use.
-Inside shuru the network egress is a userspace proxy, so the ~83 MB
-`wbitt/network-multitool` pull can exceed the spec's 60 s pod-ready timeout on
-the very first spec, producing a spurious failure like:
+`createCluster` pulls (if missing) and loads the flannel, iperf3 **and**
+multitool images into every kind node before any spec runs. This avoids the
+~83 MB `wbitt/network-multitool` cold pull, which through shuru's userspace
+network proxy can exceed the spec's short pod-ready timeout and produce a
+spurious failure like:
 
 ```
 [FAIL] flannel backends host-gw [It] provides pod-to-pod connectivity
 ```
-
-Preloading `multitool` alongside the other images removes that cold-pull
-timeout. It is a test-harness timing fix, not a flannel behavior change.
 
 ### Expected result
 
@@ -470,6 +461,63 @@ The 6 skipped specs are expected on arm64/IPv4:
 > proceeds and passes.
 
 ---
+
+## 4b. Tailscale (Headscale) e2e
+
+There is a separate, isolated target for the `tailscale` backend. It sets
+`E2E_TAILSCALE=1`, which runs **only** the tailscale spec (the standard backend
+matrix and the resilience/DNS suites are skipped to avoid tailscale0 route
+conflicts in the shared cluster).
+
+Use the same shuru invocation as section 4 but run the tailscale target:
+
+```bash
+shuru run --from flannel-e2e --kernel "$ARTIFACTS/Image" \
+  --allow-net --cpus 6 --memory 8192 --disk-size 61440 \
+  --mount "$PWD":/src:ro -- sh -c '
+set -e
+export HOME=/root PATH=/usr/local/go/bin:$PATH TMPDIR=/root/tmp GOCACHE=/root/gocache \
+  GOMODCACHE=/root/gomodcache GOFLAGS=-mod=mod GOTOOLCHAIN=local CGO_ENABLED=0 GOSUMDB=off
+mkdir -p /sys/fs/cgroup
+mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
+echo "+cpu +memory +pids +io +cpuset +hugetlb" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+dockerd > /var/log/dockerd.log 2>&1 &
+for i in $(seq 1 90); do docker info >/dev/null 2>&1 && break; sleep 2; done
+docker info >/dev/null 2>&1 || { echo DOCKERD_FAILED; tail -40 /var/log/dockerd.log; exit 1; }
+rm -rf /workspace && mkdir -p /workspace && cp -a /src/. /workspace/
+cd /workspace
+export ARCH=arm64 IP_FAMILY=ipv4 TAG=$(git describe --tags --always)
+make kind-e2e-test-tailscale
+'
+```
+
+What the harness does for this target:
+
+* pulls `headscale/headscale:v0.29.8` and `tailscale/tailscale:v1.80.3` (both
+  have arm64 variants), and loads the tailscale image into the kind nodes;
+* starts Headscale as a container on the `kind` Docker network, derives the
+  control URL from the container IP (so node DNS is not required), creates a
+  user and a reusable preauth key, and supplies a minimal local DERP map
+  (Headscale refuses to start with an empty one);
+* ensures each kind node has a `/dev/net/tun` device, then runs a privileged
+  `tailscale/tailscale` DaemonSet (hostNetwork) that joins each node to
+  Headscale via `containerboot`;
+* installs flannel with `Backend.Type=tailscale`, then approves the advertised
+  per-node pod CIDR routes through the Headscale CLI;
+* verifies bidirectional pod-to-pod connectivity and flannel's masquerade and
+  forward rules.
+
+Prerequisites specific to this target: outbound network access for the two
+image pulls (the shuru proxy covers this), and a guest kernel with TUN support
+(the custom kernel in section 1 has `CONFIG_TUN=y`).
+
+Expected result:
+
+```
+Ran 1 of 1 Specs ...
+SUCCESS! -- 1 Passed | 0 Failed | 0 Pending | 0 Skipped
+--- PASS: TestE2E
+```
 
 ## 5. Re-running and iterating
 

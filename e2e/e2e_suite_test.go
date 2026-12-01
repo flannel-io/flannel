@@ -34,6 +34,15 @@
 //	IPERF3_IMAGE     iperf3 image reference                              (iperf3:latest)
 //	MULTITOOL_IMAGE  connectivity test image           (wbitt/network-multitool:alpine-extra)
 //
+// The tailscale backend is tested with a Headscale control server and is gated
+// behind E2E_TAILSCALE=1, which runs only the tailscale specs (the standard
+// backend matrix is skipped to avoid tailscale0 route conflicts):
+//
+//	E2E_TAILSCALE    set to "1"/"true" to run the Headscale-backed tailscale spec
+//	HEADSCALE_IMAGE  Headscale server image                (headscale/headscale:v0.29.8)
+//	TAILSCALE_IMAGE  tailscale/tailscale image, must be >= v1.80 (tailscale/tailscale:v1.80.3)
+//	HEADSCALE_URL    override control URL reachable from kind nodes (derived from the container IP)
+//
 // The dual-stack matrix (IP_FAMILY=dual) requires the Docker daemon on the host
 // to have IPv6 enabled (ipv6 + fixed-cidr-v6 + ip6tables in daemon.json). All
 // flannel IPv6 traffic stays inside the kind Docker network, so the host does
@@ -43,6 +52,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -73,6 +83,10 @@ var (
 	flannelNet     string
 	flannelIPv6Net string
 	enableIPv6     bool
+
+	headscaleImage string
+	tailscaleImage string
+	headscaleURL   string
 )
 
 func env(key, def string) string {
@@ -80,6 +94,23 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// isTruthy reports whether an environment variable is set to an affirmative
+// value.
+func isTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// tailscaleEnabled reports whether the Headscale-backed tailscale suite should
+// run. It is a function (not a package variable) so it can be called while
+// Ginkgo builds the spec tree during package initialization.
+func tailscaleEnabled() bool {
+	return isTruthy(os.Getenv("E2E_TAILSCALE"))
 }
 
 func TestE2E(t *testing.T) {
@@ -94,6 +125,9 @@ var _ = BeforeSuite(func() {
 	enableIPv6 = strings.EqualFold(os.Getenv("IP_FAMILY"), "dual")
 	iperf3Image = env("IPERF3_IMAGE", "iperf3:latest")
 	multitoolImage = env("MULTITOOL_IMAGE", "wbitt/network-multitool:alpine-extra")
+	headscaleImage = env("HEADSCALE_IMAGE", "headscale/headscale:v0.29.8")
+	tailscaleImage = env("TAILSCALE_IMAGE", "tailscale/tailscale:v1.80.3")
+	headscaleURL = env("HEADSCALE_URL", "")
 
 	flannelImage = os.Getenv("FLANNEL_IMAGE")
 	if flannelImage == "" {
@@ -111,9 +145,30 @@ var _ = BeforeSuite(func() {
 	var err error
 	sharedCluster, err = createCluster()
 	Expect(err).NotTo(HaveOccurred(), "creating kind cluster")
+
+	if tailscaleEnabled() {
+		ctx := context.Background()
+		By("pulling tailscale and headscale images")
+		Expect(pullImage(ctx, tailscaleImage)).To(Succeed(), "pulling tailscale image")
+		Expect(pullImage(ctx, headscaleImage)).To(Succeed(), "pulling headscale image")
+		Expect(sharedCluster.loadImage(tailscaleImage)).To(Succeed(), "loading tailscale image into kind nodes")
+
+		By("starting Headscale")
+		authKey, controlURL, err := startHeadscale(ctx, headscaleImage, headscaleURL)
+		Expect(err).NotTo(HaveOccurred(), "starting headscale")
+
+		By("installing the tailscale DaemonSet")
+		Expect(sharedCluster.installTailscaleDaemonSet(ctx, tailscaleDaemonSet(authKey, tailscaleImage, controlURL))).
+			To(Succeed(), "installing tailscale DaemonSet")
+	}
 })
 
 var _ = AfterSuite(func() {
+	// Headscale shares the kind Docker network, so it must be removed before
+	// the cluster (and its network) is deleted.
+	if tailscaleEnabled() {
+		stopHeadscale()
+	}
 	if sharedCluster != nil {
 		Expect(sharedCluster.delete()).To(Succeed())
 	}
