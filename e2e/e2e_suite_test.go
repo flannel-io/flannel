@@ -148,10 +148,12 @@ var _ = BeforeSuite(func() {
 
 	if tailscaleEnabled() {
 		ctx := context.Background()
-		By("pulling tailscale and headscale images")
-		Expect(pullImage(ctx, tailscaleImage)).To(Succeed(), "pulling tailscale image")
+		By("pulling headscale image")
 		Expect(pullImage(ctx, headscaleImage)).To(Succeed(), "pulling headscale image")
-		Expect(sharedCluster.loadImage(tailscaleImage)).To(Succeed(), "loading tailscale image into kind nodes")
+		// Do not preload the tailscale image: it is multi-arch and kind's
+		// `ctr images import --all-platforms` rejects a docker-save archive that
+		// lacks the other platforms' blobs. The tailscale DaemonSet lets each
+		// node pull it instead; the readiness wait below covers startup.
 
 		By("starting Headscale")
 		authKey, controlURL, err := startHeadscale(ctx, headscaleImage, headscaleURL)

@@ -193,8 +193,12 @@ func pings(ctx context.Context, kc *kindCluster) {
 	Expect(kc.createTestPod(ctx, "multitool2", kindControlPlane)).To(Succeed())
 
 	By("waiting for test pods to be ready")
-	Expect(kc.waitForPodReady(ctx, "default", "multitool1", time.Minute)).To(Succeed())
-	Expect(kc.waitForPodReady(ctx, "default", "multitool2", time.Minute)).To(Succeed())
+	// The multitool image is not preloaded into the kind nodes, so the first
+	// spec to run may spend a while pulling it. Allow extra time here so a slow
+	// pull (e.g. under a constrained or proxied network) does not look like a
+	// connectivity failure.
+	Expect(kc.waitForPodReady(ctx, "default", "multitool1", 5*time.Minute)).To(Succeed())
+	Expect(kc.waitForPodReady(ctx, "default", "multitool2", 5*time.Minute)).To(Succeed())
 
 	ip1, err := kc.podIP(ctx, "multitool1")
 	Expect(err).NotTo(HaveOccurred())
