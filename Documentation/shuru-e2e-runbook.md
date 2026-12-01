@@ -432,15 +432,14 @@ make kind-e2e-test
 
 ### Image preloading
 
-`createCluster` pulls (if missing) and loads the flannel, iperf3 **and**
-multitool images into every kind node before any spec runs. This avoids the
-~83 MB `wbitt/network-multitool` cold pull, which through shuru's userspace
-network proxy can exceed the spec's short pod-ready timeout and produce a
-spurious failure like:
-
-```
-[FAIL] flannel backends host-gw [It] provides pod-to-pod connectivity
-```
+`createCluster` loads the flannel and iperf3 images into every kind node; these
+are built locally and are single-platform. The `wbitt/network-multitool` image
+is intentionally **not** preloaded: it is multi-arch, and
+`docker save` + `ctr images import --all-platforms` rejects the archive
+(`content digest ... not found`). Instead the kind nodes pull it on first use,
+and the connectivity spec waits up to 5 minutes for the test pods to become
+ready so that a slow first pull (e.g. through shuru's userspace network proxy)
+does not look like a connectivity failure.
 
 ### Expected result
 
@@ -493,8 +492,11 @@ make kind-e2e-test-tailscale
 
 What the harness does for this target:
 
-* pulls `headscale/headscale:v0.29.8` and `tailscale/tailscale:v1.80.3` (both
-  have arm64 variants), and loads the tailscale image into the kind nodes;
+* pulls `headscale/headscale:v0.29.8` on the host and lets the kind nodes pull
+  `tailscale/tailscale:v1.80.3` via the DaemonSet (both have arm64 variants).
+  The tailscale image is not preloaded because it is multi-arch and
+  `ctr images import --all-platforms` rejects a docker-save archive that lacks
+  the other platforms' blobs;
 * starts Headscale as a container on the `kind` Docker network, derives the
   control URL from the container IP (so node DNS is not required), creates a
   user and a reusable preauth key, and supplies a minimal local DERP map
