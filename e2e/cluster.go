@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
@@ -187,7 +188,12 @@ func createCluster() (*kindCluster, error) {
 	kc := &kindCluster{provider: provider, name: kindClusterName}
 
 	ginkgo.By("loading images into kind cluster")
-	for _, img := range []string{flannelImage, iperf3Image} {
+	// Preload every image a spec may run so nodes never cold-pull inside a
+	// short pod-ready timeout (multitool is otherwise pulled on first use).
+	for _, img := range []string{flannelImage, iperf3Image, multitoolImage} {
+		if err := ensureImage(img); err != nil {
+			return kc, err
+		}
 		if err := kc.loadImage(img); err != nil {
 			return kc, fmt.Errorf("loading image %s: %w", img, err)
 		}
@@ -248,6 +254,20 @@ func (kc *kindCluster) loadImage(image string) error {
 		if err := archive.Close(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ensureImage makes sure an image exists in the local Docker daemon so that
+// loadImage's `docker save` can succeed. Images built by the Makefile targets
+// are already present; preloaded third-party images may need pulling.
+func ensureImage(image string) error {
+	if err := exec.Command("docker", "image", "inspect", image).Run(); err == nil {
+		return nil
+	}
+	out, err := exec.Command("docker", "pull", "-q", image).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker pull %s: %w: %s", image, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
