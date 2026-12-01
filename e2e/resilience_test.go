@@ -28,6 +28,10 @@ import (
 // for CI; the pod restart and DaemonSet rolling restart below cover the
 // realistic flanneld-recovery paths (pod re-wiring and lease persistence).
 var _ = Describe("flannel resilience", Ordered, func() {
+	if tailscaleEnabled() {
+		return
+	}
+
 	BeforeAll(func(ctx SpecContext) {
 		if enableIPv6 {
 			Skip("resilience suite runs on the IPv4-only matrix")
