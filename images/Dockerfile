@@ -10,7 +10,7 @@ COPY --from=xx / /
 RUN apk add bash file make git clang lld patch linux-headers
 ARG TARGETPLATFORM
 RUN set -x && \
-    xx-apk --no-cache add gcc musl-dev 
+    xx-apk --no-cache add gcc musl-dev linux-headers
 
 FROM --platform=$BUILDPLATFORM base-builder AS flannel-builder
 COPY Makefile go.mod go.sum *.go /build/
@@ -21,12 +21,16 @@ RUN mkdir dist
 RUN go mod download
 
 ARG TARGETPLATFORM
+ARG TARGETARCH
 ARG TAG
 RUN xx-info env
-RUN export GOOS=$(xx-info os) &&\
-    export GOARCH=$(xx-info arch) &&\
-    export ARCH=$(xx-info arch) &&\
-    make dist/flanneld
+# Build with xx-go so cgo (the amd64 UDP backend) cross-compiles correctly when
+# the build platform differs from the target. The amd64 backend needs cgo; other
+# architectures are built without it (and without the UDP backend), matching the
+# Makefile's CGO_ENABLED selection.
+RUN if [ "$TARGETARCH" = "amd64" ]; then export CGO_ENABLED=1; else export CGO_ENABLED=0; fi && \
+    xx-go build -o dist/flanneld \
+      -ldflags "-s -w -X github.com/flannel-io/flannel/pkg/version.Version=${TAG} -extldflags \"-static\"" .
 RUN export GOOS=$(xx-info os) &&\
     export GOARCH=$(xx-info arch) &&\
     CGO_ENABLED=0 go build -o dist/install-conf ./cmd/install_conf/
