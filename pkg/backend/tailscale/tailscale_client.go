@@ -39,12 +39,18 @@ type peerStatus struct {
 	Online       bool     `json:"Online"`
 }
 
+// prefs mirrors the subset of `tailscale debug prefs` that this backend uses.
+type prefs struct {
+	AdvertiseRoutes   []string `json:"AdvertiseRoutes"`
+	AdvertiseExitNode bool     `json:"AdvertiseExitNode"`
+}
+
 // client abstracts the tailscale CLI so it can be replaced with a fake in tests.
 type client interface {
 	Status(ctx context.Context) (*status, error)
-	// AdvertisedRoutes returns the subnet routes currently advertised by this
-	// node, so Flannel can preserve routes it does not own.
-	AdvertisedRoutes(ctx context.Context) ([]string, error)
+	// Prefs returns the node's current preferences, so Flannel can preserve
+	// routes it does not own and detect co-hosted exit nodes.
+	Prefs(ctx context.Context) (*prefs, error)
 	SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error
 }
 
@@ -72,10 +78,9 @@ func (c *cliClient) Status(ctx context.Context) (*status, error) {
 	return &st, nil
 }
 
-// AdvertisedRoutes returns the subnet routes currently advertised by this node.
-// `tailscale debug prefs` prints the node preferences as JSON, including
-// AdvertiseRoutes.
-func (c *cliClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
+// Prefs returns the node's current preferences. `tailscale debug prefs` prints
+// them as JSON.
+func (c *cliClient) Prefs(ctx context.Context) (*prefs, error) {
 	out, err := exec.CommandContext(ctx, c.bin, "debug", "prefs").Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -84,50 +89,69 @@ func (c *cliClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("tailscale debug prefs: %w", err)
 	}
 
-	var prefs struct {
-		AdvertiseRoutes []string `json:"AdvertiseRoutes"`
-	}
-	if err := json.Unmarshal(out, &prefs); err != nil {
+	var p prefs
+	if err := json.Unmarshal(out, &p); err != nil {
 		return nil, fmt.Errorf("parsing tailscale prefs: %w", err)
 	}
-	return prefs.AdvertiseRoutes, nil
+	return &p, nil
 }
 
 // SetPrefs advertises the given subnet routes and (optionally) enables
 // accepting routes from other tailnet nodes, using `tailscale set`.
 //
-// It verifies the result because a CLI without `tailscale set` can print usage
-// and exit 0, which would otherwise silently skip route configuration.
+// It verifies the result because a CLI without `tailscale set` (or without
+// --snat-subnet-routes) can fail silently or leave the old routes in place.
+// The comparison is bidirectional so failed withdrawals are detected too.
 func (c *cliClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
 	if err := c.run(ctx, setPrefsArgs(advertiseRoutes, acceptRoutes)); err != nil {
 		return err
 	}
 
-	current, err := c.AdvertisedRoutes(ctx)
+	current, err := c.Prefs(ctx)
 	if err != nil {
 		return fmt.Errorf("verifying advertised routes: %w", err)
 	}
-	if missing := missingRoutes(advertiseRoutes, current); len(missing) > 0 {
-		return fmt.Errorf("tailscale did not apply advertised routes %v (missing %v); a tailscale CLI supporting 'tailscale set' is required", advertiseRoutes, missing)
+	missing, extra := routeSetDiff(advertiseRoutes, current.AdvertiseRoutes)
+	if len(missing) > 0 || len(extra) > 0 {
+		return fmt.Errorf("tailscale did not apply the requested routes (missing %v, unexpected %v); a tailscale CLI supporting 'tailscale set' and '--snat-subnet-routes' is required", missing, extra)
 	}
 	return nil
 }
 
-// missingRoutes returns the routes in want that are not present in have,
-// comparing canonical CIDR forms.
-func missingRoutes(want, have []string) []string {
+// routeSetDiff compares two route lists using canonical CIDR forms and reports
+// routes in want that are absent from have, and routes in have that are absent
+// from want.
+func routeSetDiff(want, have []string) (missing, extra []string) {
+	wantSet := make(map[string]struct{}, len(want))
 	haveSet := make(map[string]struct{}, len(have))
+	for _, route := range want {
+		wantSet[normalizeRoute(route)] = struct{}{}
+	}
 	for _, route := range have {
 		haveSet[normalizeRoute(route)] = struct{}{}
 	}
 
-	var missing []string
 	for _, route := range want {
 		if _, ok := haveSet[normalizeRoute(route)]; !ok {
 			missing = append(missing, route)
 		}
 	}
-	return missing
+	for _, route := range have {
+		if _, ok := wantSet[normalizeRoute(route)]; !ok {
+			extra = append(extra, route)
+		}
+	}
+	return missing, extra
+}
+
+// validateNoExitNode rejects nodes that advertise a Tailscale exit node:
+// disabling subnet-route SNAT for such a node would break its exit-node
+// clients.
+func validateNoExitNode(p *prefs) error {
+	if p != nil && p.AdvertiseExitNode {
+		return fmt.Errorf("this node advertises a Tailscale exit node; refusing to disable subnet-route SNAT (--snat-subnet-routes=false), which would break exit-node clients")
+	}
+	return nil
 }
 
 func normalizeRoute(route string) string {

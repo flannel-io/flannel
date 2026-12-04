@@ -92,13 +92,17 @@ func (n *network) readvertise(ctx context.Context) {
 		return
 	}
 
-	current, err := n.client.AdvertisedRoutes(ctx)
+	current, err := n.client.Prefs(ctx)
 	if err != nil {
 		log.Errorf("tailscale: cannot read advertised routes: %v", err)
 		return
 	}
+	if err := validateNoExitNode(current); err != nil {
+		log.Errorf("tailscale: %v; skipping route reconciliation", err)
+		return
+	}
 
-	merged := mergeAdvertisedRoutes(current, n.config, routes)
+	merged := mergeAdvertisedRoutes(current.AdvertiseRoutes, n.config, routes)
 	if err := n.client.SetPrefs(ctx, merged, n.acceptRoutes); err != nil {
 		log.Errorf("tailscale: failed to re-advertise routes %v: %v", merged, err)
 	}
@@ -117,13 +121,13 @@ func (n *network) withdrawRoutes() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	current, err := n.client.AdvertisedRoutes(ctx)
+	current, err := n.client.Prefs(ctx)
 	if err != nil {
 		log.Errorf("tailscale: cannot read advertised routes to withdraw: %v", err)
 		return
 	}
 
-	remaining := mergeAdvertisedRoutes(current, n.config, nil)
+	remaining := mergeAdvertisedRoutes(current.AdvertiseRoutes, n.config, nil)
 	if err := n.client.SetPrefs(ctx, remaining, n.acceptRoutes); err != nil {
 		log.Errorf("tailscale: failed to withdraw flannel routes: %v", err)
 		return

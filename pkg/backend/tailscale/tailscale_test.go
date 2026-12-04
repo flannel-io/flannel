@@ -197,18 +197,35 @@ func TestSetPrefsArgs(t *testing.T) {
 	}
 }
 
-func TestMissingRoutes(t *testing.T) {
-	got := missingRoutes([]string{"10.244.1.0/24", "fd00::/64"}, []string{"10.244.1.0/24", "2001:db8::/64"})
-	want := []string{"fd00::/64"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+func TestRouteSetDiff(t *testing.T) {
+	missing, extra := routeSetDiff(
+		[]string{"10.244.1.0/24", "fd00::/64"},
+		[]string{"10.244.1.0/24", "2001:db8::/64", "192.168.0.0/24"},
+	)
+	if !reflect.DeepEqual(missing, []string{"fd00::/64"}) {
+		t.Fatalf("missing = %v, want [fd00::/64]", missing)
+	}
+	if !reflect.DeepEqual(extra, []string{"2001:db8::/64", "192.168.0.0/24"}) {
+		t.Fatalf("extra = %v", extra)
 	}
 
-	if got := missingRoutes([]string{"10.244.1.0/24"}, []string{"10.244.1.0/24"}); len(got) != 0 {
-		t.Fatalf("expected no missing routes, got %v", got)
+	if missing, extra := routeSetDiff([]string{"10.244.1.0/24"}, []string{"10.244.1.0/24"}); len(missing) != 0 || len(extra) != 0 {
+		t.Fatalf("expected no diff, got missing=%v extra=%v", missing, extra)
 	}
-	if got := missingRoutes(nil, []string{"10.244.1.0/24"}); len(got) != 0 {
-		t.Fatalf("expected no missing routes for empty want, got %v", got)
+
+	// A failed withdrawal leaves an extra route behind.
+	missing, extra = routeSetDiff(nil, []string{"10.244.1.0/24"})
+	if len(missing) != 0 || !reflect.DeepEqual(extra, []string{"10.244.1.0/24"}) {
+		t.Fatalf("withdrawal diff: missing=%v extra=%v", missing, extra)
+	}
+}
+
+func TestValidateNoExitNode(t *testing.T) {
+	if err := validateNoExitNode(&prefs{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := validateNoExitNode(&prefs{AdvertiseExitNode: true}); err == nil {
+		t.Fatal("expected error for co-hosted exit node")
 	}
 }
 
@@ -246,6 +263,7 @@ func TestMergeAdvertisedRoutes(t *testing.T) {
 
 type fakeClient struct {
 	routes     []string
+	exitNode   bool
 	lastRoutes []string
 	lastAccept bool
 	setCalls   int
@@ -256,8 +274,8 @@ func (f *fakeClient) Status(ctx context.Context) (*status, error) {
 	return &status{BackendState: "Running", TUN: true, Self: &peerStatus{Online: true}}, nil
 }
 
-func (f *fakeClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
-	return f.routes, nil
+func (f *fakeClient) Prefs(ctx context.Context) (*prefs, error) {
+	return &prefs{AdvertiseRoutes: f.routes, AdvertiseExitNode: f.exitNode}, nil
 }
 
 func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
@@ -286,6 +304,23 @@ func TestReadvertise(t *testing.T) {
 	}
 	if !fc.lastAccept {
 		t.Fatal("expected accept-routes to be true")
+	}
+}
+
+func TestReadvertiseSkipsExitNode(t *testing.T) {
+	fc := &fakeClient{routes: []string{"10.244.7.0/24"}, exitNode: true}
+	n := &network{
+		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
+		client:          fc,
+		advertiseRoutes: true,
+		acceptRoutes:    true,
+		config:          &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")},
+	}
+
+	n.readvertise(context.Background())
+
+	if fc.setCalls != 0 {
+		t.Fatalf("SetPrefs called %d times, want 0 for a co-hosted exit node", fc.setCalls)
 	}
 }
 

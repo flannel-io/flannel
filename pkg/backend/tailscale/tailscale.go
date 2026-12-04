@@ -314,12 +314,19 @@ func (be *TailscaleBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 		if err != nil {
 			return nil, err
 		}
-		current, err := tc.AdvertisedRoutes(ctx)
+		current, err := tc.Prefs(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("reading current tailscale advertised routes: %w", err)
+			return nil, fmt.Errorf("reading current tailscale preferences: %w", err)
 		}
-		merged := mergeAdvertisedRoutes(current, config, routes)
+		if err := validateNoExitNode(current); err != nil {
+			return nil, err
+		}
+		merged := mergeAdvertisedRoutes(current.AdvertiseRoutes, config, routes)
 		if err := tc.SetPrefs(ctx, merged, cfg.AcceptRoutes); err != nil {
+			// The routes may have been applied before verification failed (for
+			// example if the context was cancelled between the two CLI calls).
+			// Withdraw them with a fresh, bounded context before giving up.
+			nw.withdrawRoutes()
 			return nil, fmt.Errorf("failed to configure tailscale routes: %w", err)
 		}
 		// Withdraw the advertisement if startup fails before Run is started
@@ -335,7 +342,7 @@ func (be *TailscaleBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 			}()
 		}
 		log.Infof("Advertised flannel routes %v on the tailnet (kept unrelated routes %v); subnet routes must be approved (use an autoApprovers ACL to automate this)",
-			routes, mergeAdvertisedRoutes(current, config, nil))
+			routes, mergeAdvertisedRoutes(current.AdvertiseRoutes, config, nil))
 	} else {
 		log.Infof("AdvertiseRoutes is disabled; not modifying tailscale route preferences")
 	}
