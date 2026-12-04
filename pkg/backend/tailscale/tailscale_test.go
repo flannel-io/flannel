@@ -221,11 +221,35 @@ func TestRouteSetDiff(t *testing.T) {
 }
 
 func TestValidateNoExitNode(t *testing.T) {
-	if err := validateNoExitNode(&prefs{}); err != nil {
+	if err := validateNoExitNode(&prefs{AdvertiseRoutes: []string{"10.244.1.0/24"}}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if err := validateNoExitNode(&prefs{AdvertiseExitNode: true}); err == nil {
-		t.Fatal("expected error for co-hosted exit node")
+	for _, route := range []string{"0.0.0.0/0", "::/0"} {
+		if err := validateNoExitNode(&prefs{AdvertiseRoutes: []string{"10.244.1.0/24", route}}); err == nil {
+			t.Fatalf("expected error for exit-node route %q", route)
+		}
+	}
+}
+
+func TestPrefsAdvertisesExitNodeFromJSON(t *testing.T) {
+	// Real `tailscale debug prefs` output encodes exit-node advertisement as
+	// default routes in AdvertiseRoutes; there is no separate boolean field.
+	const exitNodeJSON = `{"AdvertiseRoutes":["10.244.1.0/24","0.0.0.0/0","::/0"],"NoSNAT":true}`
+	var exitPrefs prefs
+	if err := json.Unmarshal([]byte(exitNodeJSON), &exitPrefs); err != nil {
+		t.Fatalf("unmarshal exit-node prefs: %v", err)
+	}
+	if !exitPrefs.advertisesExitNode() {
+		t.Fatal("expected exit-node advertisement to be derived from default routes")
+	}
+
+	const subnetRouterJSON = `{"AdvertiseRoutes":["10.244.1.0/24"],"NoSNAT":true}`
+	var subnetPrefs prefs
+	if err := json.Unmarshal([]byte(subnetRouterJSON), &subnetPrefs); err != nil {
+		t.Fatalf("unmarshal subnet-router prefs: %v", err)
+	}
+	if subnetPrefs.advertisesExitNode() {
+		t.Fatal("did not expect a subnet-router node to be treated as an exit node")
 	}
 }
 
@@ -263,7 +287,6 @@ func TestMergeAdvertisedRoutes(t *testing.T) {
 
 type fakeClient struct {
 	routes     []string
-	exitNode   bool
 	lastRoutes []string
 	lastAccept bool
 	setCalls   int
@@ -275,7 +298,7 @@ func (f *fakeClient) Status(ctx context.Context) (*status, error) {
 }
 
 func (f *fakeClient) Prefs(ctx context.Context) (*prefs, error) {
-	return &prefs{AdvertiseRoutes: f.routes, AdvertiseExitNode: f.exitNode}, nil
+	return &prefs{AdvertiseRoutes: f.routes}, nil
 }
 
 func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
@@ -308,7 +331,7 @@ func TestReadvertise(t *testing.T) {
 }
 
 func TestReadvertiseSkipsExitNode(t *testing.T) {
-	fc := &fakeClient{routes: []string{"10.244.7.0/24"}, exitNode: true}
+	fc := &fakeClient{routes: []string{"10.244.7.0/24", "0.0.0.0/0"}}
 	n := &network{
 		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
 		client:          fc,
