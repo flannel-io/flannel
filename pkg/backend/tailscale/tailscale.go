@@ -105,6 +105,12 @@ func validateStatus(st *status) error {
 	if !st.Self.Online {
 		return fmt.Errorf("tailscale node %q is offline", st.Self.HostName)
 	}
+	// Userspace networking (--tun=userspace-networking) reports Running and
+	// Online just like kernel TUN mode, but it does not install kernel routes.
+	// This backend relies on tailscale0 for subnet routing.
+	if !st.TUN {
+		return fmt.Errorf("tailscale is running in userspace networking mode (TUN=false); kernel TUN mode (e.g. --tun=tailscale0) is required for subnet routing")
+	}
 	return nil
 }
 
@@ -315,6 +321,18 @@ func (be *TailscaleBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 		merged := mergeAdvertisedRoutes(current, config, routes)
 		if err := tc.SetPrefs(ctx, merged, cfg.AcceptRoutes); err != nil {
 			return nil, fmt.Errorf("failed to configure tailscale routes: %w", err)
+		}
+		// Withdraw the advertisement if startup fails before Run is started
+		// (e.g. traffic-manager initialization) as well as on normal shutdown.
+		// Run also calls withdrawRoutes; network serializes the two so it
+		// happens exactly once.
+		if wg != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-ctx.Done()
+				nw.withdrawRoutes()
+			}()
 		}
 		log.Infof("Advertised flannel routes %v on the tailnet (kept unrelated routes %v); subnet routes must be approved (use an autoApprovers ACL to automate this)",
 			routes, mergeAdvertisedRoutes(current, config, nil))

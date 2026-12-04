@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os/exec"
 	"strings"
 )
@@ -28,6 +29,7 @@ import (
 // status mirrors the subset of `tailscale status --json` that this backend uses.
 type status struct {
 	BackendState string      `json:"BackendState"`
+	TUN          bool        `json:"TUN"`
 	Self         *peerStatus `json:"Self"`
 }
 
@@ -92,16 +94,48 @@ func (c *cliClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
 }
 
 // SetPrefs advertises the given subnet routes and (optionally) enables
-// accepting routes from other tailnet nodes. It uses `tailscale set` and falls
-// back to `tailscale up` for older CLI versions.
+// accepting routes from other tailnet nodes, using `tailscale set`.
+//
+// It verifies the result because a CLI without `tailscale set` can print usage
+// and exit 0, which would otherwise silently skip route configuration.
 func (c *cliClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
-	if err := c.run(ctx, setPrefsArgs(advertiseRoutes, acceptRoutes)); err == nil {
-		return nil
-	} else if !isUnknownCommand(err) {
+	if err := c.run(ctx, setPrefsArgs(advertiseRoutes, acceptRoutes)); err != nil {
 		return err
 	}
 
-	return c.run(ctx, upArgs(advertiseRoutes, acceptRoutes))
+	current, err := c.AdvertisedRoutes(ctx)
+	if err != nil {
+		return fmt.Errorf("verifying advertised routes: %w", err)
+	}
+	if missing := missingRoutes(advertiseRoutes, current); len(missing) > 0 {
+		return fmt.Errorf("tailscale did not apply advertised routes %v (missing %v); a tailscale CLI supporting 'tailscale set' is required", advertiseRoutes, missing)
+	}
+	return nil
+}
+
+// missingRoutes returns the routes in want that are not present in have,
+// comparing canonical CIDR forms.
+func missingRoutes(want, have []string) []string {
+	haveSet := make(map[string]struct{}, len(have))
+	for _, route := range have {
+		haveSet[normalizeRoute(route)] = struct{}{}
+	}
+
+	var missing []string
+	for _, route := range want {
+		if _, ok := haveSet[normalizeRoute(route)]; !ok {
+			missing = append(missing, route)
+		}
+	}
+	return missing
+}
+
+func normalizeRoute(route string) string {
+	prefix, err := netip.ParsePrefix(route)
+	if err != nil {
+		return route
+	}
+	return prefix.Masked().String()
 }
 
 func (c *cliClient) run(ctx context.Context, args []string) error {
@@ -122,23 +156,4 @@ func setPrefsArgs(advertiseRoutes []string, acceptRoutes bool) []string {
 		// node's address, which breaks source-IP-based policies.
 		"--snat-subnet-routes=false",
 	}
-}
-
-func upArgs(advertiseRoutes []string, acceptRoutes bool) []string {
-	return []string{
-		"up",
-		"--advertise-routes=" + strings.Join(advertiseRoutes, ","),
-		fmt.Sprintf("--accept-routes=%t", acceptRoutes),
-		"--snat-subnet-routes=false",
-	}
-}
-
-func isUnknownCommand(err error) bool {
-	msg := strings.ToLower(err.Error())
-	for _, s := range []string{"unknown command", "unrecognized command", "flag provided but not defined"} {
-		if strings.Contains(msg, s) {
-			return true
-		}
-	}
-	return false
 }

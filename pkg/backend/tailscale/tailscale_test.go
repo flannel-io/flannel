@@ -154,17 +154,20 @@ func TestSelfTailnetIPs(t *testing.T) {
 }
 
 func TestValidateStatus(t *testing.T) {
-	if err := validateStatus(&status{BackendState: "Running", Self: &peerStatus{Online: true}}); err != nil {
+	if err := validateStatus(&status{BackendState: "Running", TUN: true, Self: &peerStatus{Online: true}}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if err := validateStatus(&status{BackendState: "Stopped", Self: &peerStatus{Online: true}}); err == nil {
+	if err := validateStatus(&status{BackendState: "Stopped", TUN: true, Self: &peerStatus{Online: true}}); err == nil {
 		t.Fatal("expected error for non-running backend")
 	}
-	if err := validateStatus(&status{BackendState: "Running", Self: &peerStatus{Online: false}}); err == nil {
+	if err := validateStatus(&status{BackendState: "Running", TUN: true, Self: &peerStatus{Online: false}}); err == nil {
 		t.Fatal("expected error for offline node")
 	}
-	if err := validateStatus(&status{BackendState: "Running"}); err == nil {
+	if err := validateStatus(&status{BackendState: "Running", TUN: true}); err == nil {
 		t.Fatal("expected error for missing Self node")
+	}
+	if err := validateStatus(&status{BackendState: "Running", TUN: false, Self: &peerStatus{Online: true}}); err == nil {
+		t.Fatal("expected error for userspace networking")
 	}
 }
 
@@ -194,11 +197,18 @@ func TestSetPrefsArgs(t *testing.T) {
 	}
 }
 
-func TestUpArgs(t *testing.T) {
-	got := upArgs([]string{"10.244.1.0/24"}, true)
-	want := []string{"up", "--advertise-routes=10.244.1.0/24", "--accept-routes=true", "--snat-subnet-routes=false"}
+func TestMissingRoutes(t *testing.T) {
+	got := missingRoutes([]string{"10.244.1.0/24", "fd00::/64"}, []string{"10.244.1.0/24", "2001:db8::/64"})
+	want := []string{"fd00::/64"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	if got := missingRoutes([]string{"10.244.1.0/24"}, []string{"10.244.1.0/24"}); len(got) != 0 {
+		t.Fatalf("expected no missing routes, got %v", got)
+	}
+	if got := missingRoutes(nil, []string{"10.244.1.0/24"}); len(got) != 0 {
+		t.Fatalf("expected no missing routes for empty want, got %v", got)
 	}
 }
 
@@ -238,11 +248,12 @@ type fakeClient struct {
 	routes     []string
 	lastRoutes []string
 	lastAccept bool
+	setCalls   int
 	err        error
 }
 
 func (f *fakeClient) Status(ctx context.Context) (*status, error) {
-	return &status{BackendState: "Running", Self: &peerStatus{Online: true}}, nil
+	return &status{BackendState: "Running", TUN: true, Self: &peerStatus{Online: true}}, nil
 }
 
 func (f *fakeClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
@@ -252,6 +263,7 @@ func (f *fakeClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
 func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
 	f.lastRoutes = advertiseRoutes
 	f.lastAccept = acceptRoutes
+	f.setCalls++
 	return f.err
 }
 
@@ -288,7 +300,13 @@ func TestWithdrawRoutes(t *testing.T) {
 	}
 
 	n.withdrawRoutes()
+	// A second withdrawal and a resync after withdrawal must be no-ops.
+	n.withdrawRoutes()
+	n.readvertise(context.Background())
 
+	if fc.setCalls != 1 {
+		t.Fatalf("SetPrefs called %d times, want 1", fc.setCalls)
+	}
 	if !reflect.DeepEqual(fc.lastRoutes, []string{"192.168.0.0/24"}) {
 		t.Fatalf("remaining routes = %v, want [192.168.0.0/24]", fc.lastRoutes)
 	}
