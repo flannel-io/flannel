@@ -40,9 +40,32 @@ type peerStatus struct {
 }
 
 // prefs mirrors the subset of `tailscale debug prefs` that this backend uses.
+// Exit-node advertisement is not a separate field: it is encoded as the default
+// routes 0.0.0.0/0 and ::/0 inside AdvertiseRoutes.
 type prefs struct {
-	AdvertiseRoutes   []string `json:"AdvertiseRoutes"`
-	AdvertiseExitNode bool     `json:"AdvertiseExitNode"`
+	AdvertiseRoutes []string `json:"AdvertiseRoutes"`
+}
+
+// advertisesExitNode reports whether the node advertises itself as a Tailscale
+// exit node, which is represented by default routes in AdvertiseRoutes.
+func (p *prefs) advertisesExitNode() bool {
+	if p == nil {
+		return false
+	}
+	for _, route := range p.AdvertiseRoutes {
+		if isDefaultRoute(route) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDefaultRoute(route string) bool {
+	prefix, err := netip.ParsePrefix(route)
+	if err != nil {
+		return false
+	}
+	return prefix.Masked().Bits() == 0
 }
 
 // client abstracts the tailscale CLI so it can be replaced with a fake in tests.
@@ -148,7 +171,7 @@ func routeSetDiff(want, have []string) (missing, extra []string) {
 // disabling subnet-route SNAT for such a node would break its exit-node
 // clients.
 func validateNoExitNode(p *prefs) error {
-	if p != nil && p.AdvertiseExitNode {
+	if p.advertisesExitNode() {
 		return fmt.Errorf("this node advertises a Tailscale exit node; refusing to disable subnet-route SNAT (--snat-subnet-routes=false), which would break exit-node clients")
 	}
 	return nil
