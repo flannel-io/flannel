@@ -19,6 +19,7 @@ package tailscale
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/flannel-io/flannel/pkg/lease"
@@ -35,6 +36,9 @@ type network struct {
 	advertiseRoutes bool
 	acceptRoutes    bool
 	config          *subnet.Config
+
+	mu      sync.Mutex
+	stopped bool
 }
 
 func (n *network) Lease() *lease.Lease {
@@ -76,6 +80,12 @@ func (n *network) Run(ctx context.Context) {
 }
 
 func (n *network) readvertise(ctx context.Context) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stopped {
+		return
+	}
+
 	routes, err := advertisedRoutes(n.config, n.lease, n.advertiseRoutes)
 	if err != nil {
 		log.Errorf("tailscale: cannot compute advertised routes: %v", err)
@@ -97,6 +107,13 @@ func (n *network) readvertise(ctx context.Context) {
 // withdrawRoutes removes the flannel-owned routes from the advertisements while
 // preserving routes owned by someone else on the same subnet router.
 func (n *network) withdrawRoutes() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stopped {
+		return
+	}
+	n.stopped = true
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
