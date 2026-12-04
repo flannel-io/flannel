@@ -119,3 +119,52 @@ tests:
       - equal:
           path: spec.template.spec.nodeSelector["eks.amazonaws.com/compute-type"]
           value: hybrid
+
+  - it: should not render tailscale mounts by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: tailscale-bin
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tailscale-run
+          any: true
+
+  - it: should mount the tailscale CLI and socket when backend is tailscale
+    set:
+      flannel.backend: tailscale
+      flannel.tailscale.binPath: /usr/local/bin/tailscale
+      flannel.tailscale.socketDir: /run/tailscale
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tailscale-bin
+            mountPath: /usr/local/bin/tailscale
+            readOnly: true
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tailscale-run
+            mountPath: /var/run/tailscale
+          any: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tailscale-bin
+            hostPath:
+              path: /usr/local/bin/tailscale
+              type: File
+          any: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tailscale-run
+            hostPath:
+              path: /run/tailscale
+              type: DirectoryOrCreate
+          any: true
