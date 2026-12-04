@@ -40,6 +40,9 @@ type peerStatus struct {
 // client abstracts the tailscale CLI so it can be replaced with a fake in tests.
 type client interface {
 	Status(ctx context.Context) (*status, error)
+	// AdvertisedRoutes returns the subnet routes currently advertised by this
+	// node, so Flannel can preserve routes it does not own.
+	AdvertisedRoutes(ctx context.Context) ([]string, error)
 	SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error
 }
 
@@ -65,6 +68,27 @@ func (c *cliClient) Status(ctx context.Context) (*status, error) {
 		return nil, fmt.Errorf("parsing tailscale status: %w", err)
 	}
 	return &st, nil
+}
+
+// AdvertisedRoutes returns the subnet routes currently advertised by this node.
+// `tailscale debug prefs` prints the node preferences as JSON, including
+// AdvertiseRoutes.
+func (c *cliClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
+	out, err := exec.CommandContext(ctx, c.bin, "debug", "prefs").Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return nil, fmt.Errorf("tailscale debug prefs: %w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return nil, fmt.Errorf("tailscale debug prefs: %w", err)
+	}
+
+	var prefs struct {
+		AdvertiseRoutes []string `json:"AdvertiseRoutes"`
+	}
+	if err := json.Unmarshal(out, &prefs); err != nil {
+		return nil, fmt.Errorf("parsing tailscale prefs: %w", err)
+	}
+	return prefs.AdvertiseRoutes, nil
 }
 
 // SetPrefs advertises the given subnet routes and (optionally) enables
@@ -93,6 +117,10 @@ func setPrefsArgs(advertiseRoutes []string, acceptRoutes bool) []string {
 		"set",
 		"--advertise-routes=" + strings.Join(advertiseRoutes, ","),
 		fmt.Sprintf("--accept-routes=%t", acceptRoutes),
+		// Preserve the originating pod IP across the subnet router. Without
+		// this, Tailscale source-NATs cross-node traffic to the destination
+		// node's address, which breaks source-IP-based policies.
+		"--snat-subnet-routes=false",
 	}
 }
 
@@ -101,6 +129,7 @@ func upArgs(advertiseRoutes []string, acceptRoutes bool) []string {
 		"up",
 		"--advertise-routes=" + strings.Join(advertiseRoutes, ","),
 		fmt.Sprintf("--accept-routes=%t", acceptRoutes),
+		"--snat-subnet-routes=false",
 	}
 }
 

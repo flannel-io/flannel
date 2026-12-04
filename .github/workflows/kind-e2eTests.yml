@@ -65,7 +65,7 @@ jobs:
         # The tailscale DaemonSet creates tailscale0 via /dev/net/tun, so make
         # sure the tun module is loaded on the host in addition to the modules
         # flannel's other backends need.
-        run: sudo modprobe br_netfilter overlay tun
+        run: sudo modprobe -a br_netfilter overlay tun
 
       - name: run tailscale e2e tests with kind
         run: make kind-e2e-test-tailscale
