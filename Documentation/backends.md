@@ -165,9 +165,14 @@ Prerequisites:
 * Tailscale must run in kernel TUN mode (for example `--tun=tailscale0`), not
   userspace networking (`--tun=userspace-networking`): the backend relies on
   Tailscale installing kernel routes for the advertised pod CIDRs.
-* The `tailscale` CLI must support `tailscale set` (Tailscale >= 1.40). The
-  backend verifies that the advertised routes were actually applied and fails
-  otherwise, instead of silently continuing with an older CLI.
+* The `tailscale` CLI must support `--snat-subnet-routes` on `tailscale set`
+  (Tailscale >= 1.68). The backend verifies that the advertised routes were
+  actually applied and fails otherwise, instead of silently continuing with an
+  older CLI.
+* The node must not advertise a Tailscale exit node (for example with
+  `--advertise-exit-node`). The backend disables subnet-route SNAT to preserve
+  pod source IPs, which would break exit-node clients, so co-hosting an exit
+  node is rejected at startup.
 * IP forwarding enabled on the node:
   `net.ipv4.ip_forward=1` and `net.ipv6.conf.all.forwarding=1`.
 * The flannel `Network` (and `IPv6Network`) must not overlap the tailnet
