@@ -207,5 +207,19 @@ Type and options:
 * `TailscaleBin` (string): Path to the `tailscale` CLI. Defaults to the first
   `tailscale` found in `PATH`.
 
+With the Helm chart, select the backend and point it at the node's CLI and
+socket. The chart mounts the host `tailscale` binary and the `tailscaled` socket
+into the flannel pod; it does not install or join `tailscaled`.
+
+```yaml
+flannel:
+  backend: tailscale
+  tailscale:
+    binPath: /usr/bin/tailscale
+    socketDir: /var/run/tailscale
+    advertiseRoutes: true
+    acceptRoutes: true
+```
+
 The backend is compatible with Headscale because it only uses the standard
 `tailscale` CLI.
