@@ -162,6 +162,12 @@ Prerequisites:
   `TailscaleBin`). When `flanneld` runs in a container, the container needs
   host networking so `tailscale0` is visible, plus access to the `tailscaled`
   socket (for example, mount `/var/run/tailscale/tailscaled.sock`).
+* Tailscale must run in kernel TUN mode (for example `--tun=tailscale0`), not
+  userspace networking (`--tun=userspace-networking`): the backend relies on
+  Tailscale installing kernel routes for the advertised pod CIDRs.
+* The `tailscale` CLI must support `tailscale set` (Tailscale >= 1.40). The
+  backend verifies that the advertised routes were actually applied and fails
+  otherwise, instead of silently continuing with an older CLI.
 * IP forwarding enabled on the node:
   `net.ipv4.ip_forward=1` and `net.ipv6.conf.all.forwarding=1`.
 * The flannel `Network` (and `IPv6Network`) must not overlap the tailnet
