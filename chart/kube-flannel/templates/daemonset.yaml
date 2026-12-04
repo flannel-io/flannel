@@ -116,6 +116,13 @@ spec:
           mountPath: /etc/kube-flannel/
         - name: xtables-lock
           mountPath: /run/xtables.lock
+        {{- if eq .Values.flannel.backend "tailscale" }}
+        - name: tailscale-bin
+          mountPath: {{ .Values.flannel.tailscale.binPath | quote }}
+          readOnly: true
+        - name: tailscale-run
+          mountPath: /var/run/tailscale
+        {{- end }}
 {{- if .Values.netpol.enabled }}
       - name: kube-network-policies
         image: {{ .Values.netpol.image.repository }}:{{ .Values.netpol.image.tag }}
@@ -164,6 +171,16 @@ spec:
         hostPath:
           path: /run/xtables.lock
           type: FileOrCreate
+      {{- if eq .Values.flannel.backend "tailscale" }}
+      - name: tailscale-bin
+        hostPath:
+          path: {{ .Values.flannel.tailscale.binPath | quote }}
+          type: File
+      - name: tailscale-run
+        hostPath:
+          path: {{ .Values.flannel.tailscale.socketDir | quote }}
+          type: DirectoryOrCreate
+      {{- end }}
       {{- if .Values.global.imagePullSecrets }}
       imagePullSecrets: {{ toYaml .Values.global.imagePullSecrets | nindent 6 }}
       {{- end }}

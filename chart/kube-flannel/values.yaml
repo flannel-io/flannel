@@ -30,12 +30,13 @@ flannel:
   - "--ip-masq"
   - "--kube-subnet-mgr"
   # Backend for kube-flannel. Backend should not be changed
-  # at runtime. (vxlan, host-gw, wireguard, udp)
+  # at runtime. (vxlan, host-gw, wireguard, udp, tailscale)
   # Documentation at https://github.com/flannel-io/flannel/blob/master/Documentation/backends.md
   backend: "vxlan"
   # Port used by the backend 0 means default value (VXLAN: 8472, Wireguard: 51821, UDP: 8285)
   #backendPort: 0
-  # MTU to use for outgoing packets (VXLAN and Wiregurad) if not defined the MTU of the external interface is used.
+  # MTU to use for outgoing packets (VXLAN, Wireguard and Tailscale). If not defined, the MTU of the
+  # external interface is used for VXLAN/Wireguard, and the tailscale0 MTU (typically 1280) for Tailscale.
   # mtu: 1500
   #
   # VXLAN Configs:
@@ -59,6 +60,26 @@ flannel:
   # tunnelMode: "separate"
   # Persistent keep interval to use
   # keepaliveInterval: 0
+  #
+  # Tailscale Configs:
+  #
+  # The node must already run tailscaled in kernel TUN mode, be joined to the
+  # tailnet, and have its pod CIDR route approved. The chart only mounts the
+  # node's tailscale CLI and socket into the flannel pod; it does not install or
+  # join tailscaled.
+  tailscale:
+    # Path to the tailscale CLI on the node. It is bind-mounted read-only at the
+    # same path and used as Backend.TailscaleBin. Must be a static binary
+    # (Tailscale >= 1.68), because the flannel image is Alpine/musl.
+    binPath: "/usr/bin/tailscale"
+    # Host directory containing tailscaled.sock. It is mounted at
+    # /var/run/tailscale in the container, which is the CLI's default socket
+    # path.
+    socketDir: "/var/run/tailscale"
+    # Advertise this node's pod CIDR as a tailnet subnet route.
+    advertiseRoutes: true
+    # Accept subnet routes advertised by other tailnet nodes.
+    acceptRoutes: true
   #
   cniConf: |
     {
