@@ -182,13 +182,13 @@ func TestValidateNetworks(t *testing.T) {
 
 func TestSetPrefsArgs(t *testing.T) {
 	got := setPrefsArgs([]string{"10.244.1.0/24", "fd00:10:244:1::/64"}, true)
-	want := []string{"set", "--advertise-routes=10.244.1.0/24,fd00:10:244:1::/64", "--accept-routes=true"}
+	want := []string{"set", "--advertise-routes=10.244.1.0/24,fd00:10:244:1::/64", "--accept-routes=true", "--snat-subnet-routes=false"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 
 	got = setPrefsArgs(nil, false)
-	want = []string{"set", "--advertise-routes=", "--accept-routes=false"}
+	want = []string{"set", "--advertise-routes=", "--accept-routes=false", "--snat-subnet-routes=false"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -196,13 +196,46 @@ func TestSetPrefsArgs(t *testing.T) {
 
 func TestUpArgs(t *testing.T) {
 	got := upArgs([]string{"10.244.1.0/24"}, true)
-	want := []string{"up", "--advertise-routes=10.244.1.0/24", "--accept-routes=true"}
+	want := []string{"up", "--advertise-routes=10.244.1.0/24", "--accept-routes=true", "--snat-subnet-routes=false"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
+func TestMergeAdvertisedRoutes(t *testing.T) {
+	v4 := &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")}
+	current := []string{"10.244.7.0/24", "192.168.0.0/24", "10.244.3.0/24"}
+	got := mergeAdvertisedRoutes(current, v4, []string{"10.244.1.0/24"})
+	want := []string{"10.244.1.0/24", "192.168.0.0/24"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("merge got %v, want %v", got, want)
+	}
+
+	// Withdrawal keeps only routes outside the flannel network.
+	got = mergeAdvertisedRoutes(current, v4, nil)
+	want = []string{"192.168.0.0/24"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("withdraw got %v, want %v", got, want)
+	}
+
+	v6 := &subnet.Config{EnableIPv6: true, IPv6Network: mustIP6Net(t, "fd00::/16")}
+	current = []string{"fd00:1::/64", "2001:db8::/64"}
+	got = mergeAdvertisedRoutes(current, v6, []string{"fd00:2::/64"})
+	want = []string{"2001:db8::/64", "fd00:2::/64"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("merge v6 got %v, want %v", got, want)
+	}
+
+	// A route that is broader than the flannel network must be preserved.
+	got = mergeAdvertisedRoutes([]string{"10.0.0.0/8"}, v4, nil)
+	want = []string{"10.0.0.0/8"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("broader route got %v, want %v", got, want)
+	}
+}
+
 type fakeClient struct {
+	routes     []string
 	lastRoutes []string
 	lastAccept bool
 	err        error
@@ -212,6 +245,10 @@ func (f *fakeClient) Status(ctx context.Context) (*status, error) {
 	return &status{BackendState: "Running", Self: &peerStatus{Online: true}}, nil
 }
 
+func (f *fakeClient) AdvertisedRoutes(ctx context.Context) ([]string, error) {
+	return f.routes, nil
+}
+
 func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
 	f.lastRoutes = advertiseRoutes
 	f.lastAccept = acceptRoutes
@@ -219,21 +256,40 @@ func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acc
 }
 
 func TestReadvertise(t *testing.T) {
-	fc := &fakeClient{}
+	fc := &fakeClient{routes: []string{"10.244.7.0/24", "192.168.0.0/24"}}
 	n := &network{
 		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
 		client:          fc,
 		advertiseRoutes: true,
 		acceptRoutes:    true,
-		config:          &subnet.Config{EnableIPv4: true},
+		config:          &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")},
 	}
 
 	n.readvertise(context.Background())
 
-	if !reflect.DeepEqual(fc.lastRoutes, []string{"10.244.1.0/24"}) {
-		t.Fatalf("advertised routes = %v, want [10.244.1.0/24]", fc.lastRoutes)
+	// The stale flannel route is replaced and the unrelated route preserved.
+	want := []string{"10.244.1.0/24", "192.168.0.0/24"}
+	if !reflect.DeepEqual(fc.lastRoutes, want) {
+		t.Fatalf("advertised routes = %v, want %v", fc.lastRoutes, want)
 	}
 	if !fc.lastAccept {
 		t.Fatal("expected accept-routes to be true")
+	}
+}
+
+func TestWithdrawRoutes(t *testing.T) {
+	fc := &fakeClient{routes: []string{"10.244.1.0/24", "192.168.0.0/24"}}
+	n := &network{
+		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
+		client:          fc,
+		advertiseRoutes: true,
+		acceptRoutes:    true,
+		config:          &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")},
+	}
+
+	n.withdrawRoutes()
+
+	if !reflect.DeepEqual(fc.lastRoutes, []string{"192.168.0.0/24"}) {
+		t.Fatalf("remaining routes = %v, want [192.168.0.0/24]", fc.lastRoutes)
 	}
 }

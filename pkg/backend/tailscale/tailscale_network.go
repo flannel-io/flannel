@@ -63,6 +63,11 @@ func (n *network) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// The leased CIDR must not stay advertised after this process goes
+			// away: if the lease is reassigned, Tailscale could keep routing
+			// traffic to the former owner. Use a fresh context because ctx is
+			// already cancelled.
+			n.withdrawRoutes()
 			return
 		case <-ticker.C:
 			n.readvertise(ctx)
@@ -77,7 +82,34 @@ func (n *network) readvertise(ctx context.Context) {
 		return
 	}
 
-	if err := n.client.SetPrefs(ctx, routes, n.acceptRoutes); err != nil {
-		log.Errorf("tailscale: failed to re-advertise routes %v: %v", routes, err)
+	current, err := n.client.AdvertisedRoutes(ctx)
+	if err != nil {
+		log.Errorf("tailscale: cannot read advertised routes: %v", err)
+		return
 	}
+
+	merged := mergeAdvertisedRoutes(current, n.config, routes)
+	if err := n.client.SetPrefs(ctx, merged, n.acceptRoutes); err != nil {
+		log.Errorf("tailscale: failed to re-advertise routes %v: %v", merged, err)
+	}
+}
+
+// withdrawRoutes removes the flannel-owned routes from the advertisements while
+// preserving routes owned by someone else on the same subnet router.
+func (n *network) withdrawRoutes() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	current, err := n.client.AdvertisedRoutes(ctx)
+	if err != nil {
+		log.Errorf("tailscale: cannot read advertised routes to withdraw: %v", err)
+		return
+	}
+
+	remaining := mergeAdvertisedRoutes(current, n.config, nil)
+	if err := n.client.SetPrefs(ctx, remaining, n.acceptRoutes); err != nil {
+		log.Errorf("tailscale: failed to withdraw flannel routes: %v", err)
+		return
+	}
+	log.Infof("tailscale: withdrew flannel routes; remaining advertised routes: %v", remaining)
 }

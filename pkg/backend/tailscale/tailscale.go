@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"sort"
 	"sync"
 
 	"github.com/flannel-io/flannel/pkg/backend"
@@ -166,6 +167,70 @@ func advertisedRoutes(config *subnet.Config, l *lease.Lease, advertise bool) ([]
 	return routes, nil
 }
 
+// mergeAdvertisedRoutes preserves advertised routes that are outside the
+// flannel pod network and adds the desired flannel routes. This matters because
+// `tailscale set --advertise-routes` replaces the whole advertisement set: a
+// node may also be advertising unrelated routes that flannel must not withdraw.
+func mergeAdvertisedRoutes(current []string, config *subnet.Config, desired []string) []string {
+	seen := make(map[string]struct{}, len(current)+len(desired))
+	out := make([]string, 0, len(current)+len(desired))
+	add := func(route string) {
+		if route == "" {
+			return
+		}
+		if _, ok := seen[route]; ok {
+			return
+		}
+		seen[route] = struct{}{}
+		out = append(out, route)
+	}
+
+	for _, route := range current {
+		if !routeWithinFlannelNetwork(route, config) {
+			add(route)
+		}
+	}
+	for _, route := range desired {
+		add(route)
+	}
+
+	sort.Strings(out)
+	return out
+}
+
+// routeWithinFlannelNetwork reports whether route is part of the flannel pod
+// network, and therefore owned by this backend.
+func routeWithinFlannelNetwork(route string, config *subnet.Config) bool {
+	ipAddr, routeNet, err := net.ParseCIDR(route)
+	if err != nil {
+		return false
+	}
+	if ipAddr.To4() != nil {
+		if !config.EnableIPv4 {
+			return false
+		}
+		return cidrWithin(routeNet, config.Network.String())
+	}
+	if !config.EnableIPv6 {
+		return false
+	}
+	return cidrWithin(routeNet, config.IPv6Network.String())
+}
+
+// cidrWithin reports whether route is contained in parent.
+func cidrWithin(route *net.IPNet, parent string) bool {
+	_, parentNet, err := net.ParseCIDR(parent)
+	if err != nil {
+		return false
+	}
+	routeOnes, routeBits := route.Mask.Size()
+	parentOnes, parentBits := parentNet.Mask.Size()
+	if routeBits != parentBits || parentOnes > routeOnes {
+		return false
+	}
+	return parentNet.Contains(route.IP)
+}
+
 func resolveMTU(cfg tsConfig) int {
 	if cfg.MTU > 0 {
 		return cfg.MTU
@@ -243,10 +308,16 @@ func (be *TailscaleBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 		if err != nil {
 			return nil, err
 		}
-		if err := tc.SetPrefs(ctx, routes, cfg.AcceptRoutes); err != nil {
+		current, err := tc.AdvertisedRoutes(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reading current tailscale advertised routes: %w", err)
+		}
+		merged := mergeAdvertisedRoutes(current, config, routes)
+		if err := tc.SetPrefs(ctx, merged, cfg.AcceptRoutes); err != nil {
 			return nil, fmt.Errorf("failed to configure tailscale routes: %w", err)
 		}
-		log.Infof("Advertised flannel routes %v on the tailnet; subnet routes must be approved (use an autoApprovers ACL to automate this)", routes)
+		log.Infof("Advertised flannel routes %v on the tailnet (kept unrelated routes %v); subnet routes must be approved (use an autoApprovers ACL to automate this)",
+			routes, mergeAdvertisedRoutes(current, config, nil))
 	} else {
 		log.Infof("AdvertiseRoutes is disabled; not modifying tailscale route preferences")
 	}
