@@ -176,6 +176,8 @@ var _ = Describe("flannel tailscale backend", func() {
 		It("provides pod-to-pod connectivity over the tailnet", func(ctx SpecContext) {
 			prepareTest(ctx, sharedCluster, "tailscale", false, false)
 			pings(ctx, sharedCluster)
+			By("verifying source IP preservation across the tailnet")
+			Expect(sharedCluster.verifyTailscaleSourceIP(ctx)).To(Succeed())
 			// Tailscale installs its own FORWARD chains, so assert flannel's
 			// rules tolerantly rather than comparing the whole chain.
 			sharedCluster.checkFlannelRulesAllowForeign(ctx)

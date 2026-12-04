@@ -535,6 +535,65 @@ func jsonUint(m map[string]json.RawMessage, key string) uint64 {
 	return n
 }
 
+// verifyTailscaleSourceIP checks that cross-node pod traffic keeps the
+// originating pod IP. Tailscale's default subnet-route SNAT would rewrite the
+// source to the destination node's address (breaking source-IP policies), so
+// the backend passes --snat-subnet-routes=false.
+func (kc *kindCluster) verifyTailscaleSourceIP(ctx context.Context) error {
+	clientIP, err := kc.podIP(ctx, "multitool1")
+	if err != nil {
+		return err
+	}
+	serverIP, err := kc.podIP(ctx, "multitool2")
+	if err != nil {
+		return err
+	}
+
+	const port = 19000
+
+	serverCtx, cancelServer := context.WithCancel(ctx)
+	defer cancelServer()
+	go func() {
+		_, _ = kc.execInPod(serverCtx, "default", "multitool2",
+			"socat", fmt.Sprintf("TCP-LISTEN:%d,reuseaddr,fork", port), "EXEC:/bin/cat")
+	}()
+
+	if err := wait.PollUntilContextTimeout(ctx, time.Second, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := kc.execInPod(ctx, "default", "multitool2", "sh", "-c",
+			fmt.Sprintf("ss -ltn | grep -q ':%d '", port))
+		return err == nil, nil
+	}); err != nil {
+		return fmt.Errorf("waiting for test listener on port %d: %w", port, err)
+	}
+
+	clientCtx, cancelClient := context.WithCancel(ctx)
+	defer cancelClient()
+	go func() {
+		_, _ = kc.execInPod(clientCtx, "default", "multitool1", "bash", "-c",
+			fmt.Sprintf("exec 3<>/dev/tcp/%s/%d; sleep 20", serverIP, port))
+	}()
+
+	var observed string
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		out, err := kc.execInPod(ctx, "default", "multitool2", "sh", "-c",
+			fmt.Sprintf(`ss -tn | awk '$1=="ESTAB" && $4 ~ /:%d$/ {split($5,a,":"); print a[1]}'`, port))
+		if err != nil {
+			return false, nil
+		}
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				observed = line
+				return line == clientIP, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return fmt.Errorf("cross-node connection did not preserve the source pod IP (observed %q, want %q): %w", observed, clientIP, err)
+	}
+	return nil
+}
+
 func containsString(haystack []string, needle string) bool {
 	for _, s := range haystack {
 		if s == needle {

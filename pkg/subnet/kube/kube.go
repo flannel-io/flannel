@@ -196,7 +196,10 @@ func newKubeSubnetManager(ctx context.Context, c clientset.Interface, sc *subnet
 	ksm.asyncSendSemaphore = semaphore.NewWeighted(100)
 	// when backend type is alloc, someone else (e.g. cloud-controller-managers) is taking care of the routing, thus we do not need informer
 	// See https://github.com/flannel-io/flannel/issues/1617
-	if sc.BackendType == "alloc" {
+	// The tailscale backend also does not consume lease events: Tailscale learns
+	// the peer pod CIDRs from the tailnet, so starting the informer would only
+	// fill the event queue.
+	if sc.BackendType == "alloc" || sc.BackendType == "tailscale" {
 		ksm.disableNodeInformer = true
 	}
 	if !ksm.disableNodeInformer {
