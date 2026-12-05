@@ -127,7 +127,7 @@ func (be *VXLANBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup,
 	}
 	log.Infof("VXLAN config: VNI=%d Port=%d GBP=%v Learning=%v DirectRouting=%v", cfg.VNI, cfg.Port, cfg.GBP, cfg.Learning, cfg.DirectRouting)
 
-	dev, v6Dev, err := createVXLANDevice(ctx, config, cfg, be.subnetMgr, be.extIface.Iface.Index, be.extIface.ExtAddr, be.extIface.ExtV6Addr)
+	dev, v6Dev, err := createVXLANDevice(ctx, config, cfg, be.subnetMgr, be.extIface.Iface.Index, be.extIface.ExtAddr, be.extIface.ExtV6Addr, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create vxlan device: %w", err)
 	}
@@ -186,8 +186,12 @@ func createVXLANDevice(ctx context.Context,
 	extIfaceID int,
 	extIfaceIP net.IP,
 	extIfaceV6IP net.IP,
+	prevMAC net.HardwareAddr,
+	prevV6MAC net.HardwareAddr,
 ) (dev, v6Dev *vxlanDevice, err error) {
-	// When flannel is restarted, it will get the MAC address from the node annotations to set flannel.1 MAC address
+	// When flannel is restarted, it will get the MAC address from the node annotations to set flannel.1 MAC address.
+	// When the device is recreated, prevMAC and prevV6MAC are the MAC addresses of the devices it replaces, used
+	// when no stored MAC address is returned, for example because the API server cannot be reached.
 	var hwAddr, hwAddrv6 net.HardwareAddr
 
 	macStr, macStrv6 := subnetMgr.GetStoredMacAddresses(ctx)
@@ -197,6 +201,10 @@ func createVXLANDevice(ctx context.Context,
 			log.Errorf("Failed to parse mac addr(%s): %v", macStr, err)
 		}
 		log.Infof("Interface flannel.%d mac address set to: %s", cfg.VNI, macStr)
+	}
+	if hwAddr == nil && prevMAC != nil {
+		hwAddr = prevMAC
+		log.Infof("Interface flannel.%d keeps its previous mac address: %s", cfg.VNI, prevMAC)
 	}
 
 	if config.EnableIPv4 {
@@ -225,6 +233,10 @@ func createVXLANDevice(ctx context.Context,
 			log.Errorf("Failed to parse mac addr(%s): %v", macStrv6, err)
 		}
 		log.Infof("Interface flannel-v6.%d mac address set to: %s", cfg.VNI, macStrv6)
+	}
+	if hwAddrv6 == nil && prevV6MAC != nil {
+		hwAddrv6 = prevV6MAC
+		log.Infof("Interface flannel-v6.%d keeps its previous mac address: %s", cfg.VNI, prevV6MAC)
 	}
 
 	if config.EnableIPv6 {
