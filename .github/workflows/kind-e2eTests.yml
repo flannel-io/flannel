@@ -45,3 +45,27 @@ jobs:
         env:
           IP_FAMILY: ${{ matrix.ip-family == 'dual' && 'dual' || '' }}
         run: make kind-e2e-test
+
+  # Isolated suite for the tailscale backend. It runs only the tailscale spec
+  # against a Headscale control server started by the test harness (as a Docker
+  # container on the kind network) with a tailscale DaemonSet on the nodes.
+  kind-e2e-tailscale:
+    name: tailscale (headscale)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - name: Set up Go 1.x
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 #v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: set up modules
+        # The tailscale DaemonSet creates tailscale0 via /dev/net/tun, so make
+        # sure the tun module is loaded on the host in addition to the modules
+        # flannel's other backends need.
+        run: sudo modprobe -a br_netfilter overlay tun
+
+      - name: run tailscale e2e tests with kind
+        run: make kind-e2e-test-tailscale

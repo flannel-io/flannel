@@ -1,0 +1,36 @@
+suite: test config
+templates:
+  - config.yaml
+tests:
+  - it: should not render tailscale settings by default
+    asserts:
+      - notMatchRegex:
+          path: data["net-conf.json"]
+          pattern: '"TailscaleBin"'
+      - matchRegex:
+          path: data["net-conf.json"]
+          pattern: '"Type": "vxlan"'
+
+  - it: should render tailscale backend settings
+    set:
+      flannel.backend: tailscale
+      flannel.mtu: 1280
+      flannel.tailscale.binPath: /opt/tailscale/tailscale
+      flannel.tailscale.advertiseRoutes: false
+      flannel.tailscale.acceptRoutes: true
+    asserts:
+      - matchRegex:
+          path: data["net-conf.json"]
+          pattern: '"Type": "tailscale"'
+      - matchRegex:
+          path: data["net-conf.json"]
+          pattern: '"TailscaleBin": "/opt/tailscale/tailscale"'
+      - matchRegex:
+          path: data["net-conf.json"]
+          pattern: '"AdvertiseRoutes": false'
+      - matchRegex:
+          path: data["net-conf.json"]
+          pattern: '"AcceptRoutes": true'
+      - matchRegex:
+          path: data["net-conf.json"]
+          pattern: '"MTU": 1280'

@@ -215,16 +215,23 @@ func renderFlannelManifest(backend string, enableNFTables, enableIPv6 bool) ([]*
 		return nil, err
 	}
 
+	backendJSON := fmt.Sprintf(`{ "Type": "%s" }`, backend)
+	if backend == "tailscale" {
+		// The tailscale backend talks to the node-local tailscaled. The CLI and
+		// socket are bind-mounted into the flannel pod (see patchFlannelDaemonSet).
+		backendJSON = `{ "Type": "tailscale", "TailscaleBin": "/opt/tailscale/tailscale", "AdvertiseRoutes": true, "AcceptRoutes": true }`
+	}
+
 	var netConf string
 	if enableIPv6 {
 		netConf = fmt.Sprintf(
-			`{ "Network": "%s", "IPv6Network": "%s", "EnableIPv6": true, "Backend": { "Type": "%s" }, "EnableNFTables": %t }`,
-			flannelNet, flannelIPv6Net, backend, enableNFTables,
+			`{ "Network": "%s", "IPv6Network": "%s", "EnableIPv6": true, "Backend": %s, "EnableNFTables": %t }`,
+			flannelNet, flannelIPv6Net, backendJSON, enableNFTables,
 		)
 	} else {
 		netConf = fmt.Sprintf(
-			`{ "Network": "%s", "Backend": { "Type": "%s" }, "EnableNFTables": %t }`,
-			flannelNet, backend, enableNFTables,
+			`{ "Network": "%s", "Backend": %s, "EnableNFTables": %t }`,
+			flannelNet, backendJSON, enableNFTables,
 		)
 	}
 
@@ -267,6 +274,11 @@ func patchFlannelDaemonSet(obj *unstructured.Unstructured, backend string) error
 			sc["privileged"] = true
 			c["securityContext"] = sc
 		}
+		if backend == "tailscale" {
+			if err := addTailscaleVolumeMounts(c); err != nil {
+				return err
+			}
+		}
 	}
 	if err := unstructured.SetNestedSlice(obj.Object, containers, "spec", "template", "spec", "containers"); err != nil {
 		return err
@@ -284,7 +296,58 @@ func patchFlannelDaemonSet(obj *unstructured.Unstructured, backend string) error
 		}
 		ic["image"] = flannelImage
 	}
-	return unstructured.SetNestedSlice(obj.Object, initContainers, "spec", "template", "spec", "initContainers")
+	if err := unstructured.SetNestedSlice(obj.Object, initContainers, "spec", "template", "spec", "initContainers"); err != nil {
+		return err
+	}
+
+	if backend == "tailscale" {
+		if err := addTailscaleVolumes(obj); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addTailscaleVolumeMounts mounts the node-local tailscaled socket and CLI into
+// the flannel container. The socket lives at the CLI's default path so the
+// backend does not need extra configuration.
+func addTailscaleVolumeMounts(container map[string]interface{}) error {
+	mounts, _, err := unstructured.NestedSlice(container, "volumeMounts")
+	if err != nil {
+		return err
+	}
+	mounts = append(mounts,
+		map[string]interface{}{"name": "tailscale-run", "mountPath": "/var/run/tailscale"},
+		map[string]interface{}{"name": "tailscale-bin", "mountPath": "/opt/tailscale", "readOnly": true},
+	)
+	return unstructured.SetNestedSlice(container, mounts, "volumeMounts")
+}
+
+// addTailscaleVolumes adds the hostPath volumes backing the tailscale mounts.
+// /var/run/tailscale is produced by the tailscale DaemonSet; both paths are
+// DirectoryOrCreate so flannel can still start if scheduling races.
+func addTailscaleVolumes(obj *unstructured.Unstructured) error {
+	vols, _, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "volumes")
+	if err != nil {
+		return err
+	}
+	vols = append(vols,
+		map[string]interface{}{
+			"name": "tailscale-run",
+			"hostPath": map[string]interface{}{
+				"path": "/var/run/tailscale",
+				"type": "DirectoryOrCreate",
+			},
+		},
+		map[string]interface{}{
+			"name": "tailscale-bin",
+			"hostPath": map[string]interface{}{
+				"path": "/opt/tailscale",
+				"type": "DirectoryOrCreate",
+			},
+		},
+	)
+	return unstructured.SetNestedSlice(obj.Object, vols, "spec", "template", "spec", "volumes")
 }
 
 // decodeYAMLObjects splits a multi-document YAML manifest into unstructured objects.
