@@ -7,6 +7,46 @@ In Docker v1.13 and later, the default iptables forwarding policy was changed to
 
 This problems manifests itself as connectivity problems between containers running on different hosts. To resolve it upgrade to the latest version of flannel.
 
+## br_netfilter
+When pods are attached to a Linux bridge (the default `bridge` CNI delegate used by flannel) and kube-proxy runs in `iptables` or `ipvs` mode, bridged traffic must go through iptables. This requires the `br_netfilter` kernel module and the `net.bridge.bridge-nf-call-iptables=1` sysctl (`net.bridge.bridge-nf-call-ip6tables=1` for IPv6). Without them, traffic from a pod to a service backed by a pod on the same node may fail.
+
+When flannel is not configured with `EnableNFTables`, it logs a warning at startup if the sysctl is missing or not set to `1`:
+```
+br_netfilter check failed: open /proc/sys/net/bridge/bridge-nf-call-iptables: no such file or directory. ...
+```
+
+To resolve it, load the module and enable the sysctl on each node:
+```
+modprobe br_netfilter
+sysctl -w net.bridge.bridge-nf-call-iptables=1
+sysctl -w net.bridge.bridge-nf-call-ip6tables=1
+```
+
+`br_netfilter` is deprecated in the Linux kernel, is disabled in user namespaces since v7.4, and is not shipped by some distributions such as RHEL 10. In those environments, run kube-proxy in `nftables` mode or use the `ptp` CNI delegate instead of `bridge`. For example, the following CNI configuration uses `ptp`. Note that `ipam` must be set at the top level, not in `delegate`:
+```json
+{
+  "name": "cbr0",
+  "cniVersion": "0.3.1",
+  "plugins": [
+    {
+      "type": "flannel",
+      "ipam": {
+        "routes": [{"dst": "0.0.0.0/0"}]
+      },
+      "delegate": {
+        "type": "ptp"
+      }
+    },
+    {
+      "type": "portmap",
+      "capabilities": {
+        "portMappings": true
+      }
+    }
+  ]
+}
+```
+
 
 ## Logging
 Flannel uses the `klog` library but only supports logging to stderr. The severity level can't be changed but the verbosity can be changed with the `-v` option. Flannel does not make extensive use of the verbosity level but increasing the value from `0` (the default) will result in some additional logs. To get the most detailed logs, use `-v=10`
