@@ -8,7 +8,6 @@ rules:
   resources:
   - pods
   - nodes
-  - namespaces
   verbs:
   - get
   - list
@@ -20,6 +19,14 @@ rules:
   verbs:
   - patch
 {{- if .Values.netpol.enabled }}
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - "networking.k8s.io"
   resources:
