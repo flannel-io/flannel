@@ -34,7 +34,7 @@ var _ = Describe("flannel resilience", Ordered, func() {
 		}
 		// Install flannel with the vxlan backend (iptables) and wait for the
 		// cluster to be fully ready, reusing the shared prepareTest helper.
-		prepareTest(ctx, sharedCluster, "vxlan", false, false)
+		prepareTest(ctx, sharedCluster, "vxlan", "", false, false)
 	})
 
 	AfterEach(func(ctx SpecContext) {

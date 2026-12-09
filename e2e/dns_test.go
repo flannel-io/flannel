@@ -60,7 +60,7 @@ var _ = Describe("flannel service and DNS", Ordered, func() {
 	})
 
 	It("resolves and reaches a ClusterIP service across nodes", func(ctx SpecContext) {
-		prepareTest(ctx, sharedCluster, "vxlan", false, false)
+		prepareTest(ctx, sharedCluster, "vxlan", "", false, false)
 
 		By("creating the backend deployment spread across nodes")
 		Expect(sharedCluster.createDeployment(ctx, deploymentName, multitoolImage, 2, servicePort, "")).To(Succeed())
