@@ -100,7 +100,6 @@ tests:
           content:
             name: install-cni
           any: true
-
   - it: should not add the install-cni init container when skipCNIConfigInstallation is set
     set:
       flannel.skipCNIConfigInstallation: true
@@ -110,7 +109,6 @@ tests:
           content:
             name: install-cni
           any: true
-
   - it: should render nodeSelector when set
     set:
       flannel.nodeSelector:
@@ -152,3 +150,22 @@ tests:
     asserts:
       - notExists:
           path: spec.template.spec.affinity
+  - it: should add the netpol container when enabled
+    set:
+      netpol.enabled: true
+      netpol.image.repository: registry.k8s.io/networking/kube-network-policies
+      netpol.image.tag: v1.0.0
+      netpol.args:
+        - "--hostname-override=$(MY_NODE_NAME)"
+        - "--v=2"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers
+          content:
+            name: kube-network-policies
+            image: registry.k8s.io/networking/kube-network-policies:v1.0.0
+            command:
+              - "/bin/netpol"
+              - "--hostname-override=$(MY_NODE_NAME)"
+              - "--v=2"
+          any: true
