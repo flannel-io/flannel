@@ -16,6 +16,10 @@
 package e2e
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -134,4 +138,145 @@ var _ = Describe("flannel resilience", Ordered, func() {
 		_, err = sharedCluster.execInPod(ctx, "default", "multitool2", "ping", "-c", "5", ip1)
 		Expect(err).NotTo(HaveOccurred(), "multitool2 cannot ping multitool1 after restart")
 	})
+	// Lease removals that happen while flanneld is down are never delivered as
+	// events (issue #2554). flanneld must therefore remove, at startup, the
+	// routes it left behind for subnets that no node owns any more. A planted
+	// route on flannel.1 stands in for the route of a node deleted during the
+	// outage.
+	It("removes stale routes on flannel.1 at startup", func(ctx SpecContext) {
+		ownCIDR, err := sharedCluster.podCIDR(ctx, kindWorker)
+		Expect(err).NotTo(HaveOccurred())
+		peerCIDR, err := sharedCluster.podCIDR(ctx, kindControlPlane)
+		Expect(err).NotTo(HaveOccurred())
+		free, err := unusedSubnets(flannelNet, 2, ownCIDR, peerCIDR)
+		Expect(err).NotTo(HaveOccurred())
+		staleCIDR, onLinkCIDR := free[0], free[1]
+		// TEST-NET-2: outside the flannel network, must not be touched.
+		const outsideCIDR = "198.51.100.0/24"
+
+		By("planting a stale route and two routes that must be kept on " + kindWorker)
+		addNodeRoute(kindWorker, staleCIDR, "via", subnetIP(staleCIDR), "dev", "flannel.1", "onlink")
+		addNodeRoute(kindWorker, outsideCIDR, "via", subnetIP(outsideCIDR), "dev", "flannel.1", "onlink")
+		addNodeRoute(kindWorker, onLinkCIDR, "dev", "flannel.1")
+
+		restartFlannelAndWait(ctx)
+
+		By("verifying the stale route was removed")
+		Eventually(func() (string, error) {
+			return nodeRoutes(kindWorker, staleCIDR)
+		}).WithContext(ctx).WithTimeout(time.Minute).WithPolling(2 * time.Second).Should(BeEmpty())
+
+		By("verifying the unrelated routes and the peer route were kept")
+		Expect(nodeRoutes(kindWorker, outsideCIDR)).To(ContainSubstring("flannel.1"))
+		Expect(nodeRoutes(kindWorker, onLinkCIDR)).To(ContainSubstring("flannel.1"))
+		Expect(nodeRoutes(kindWorker, peerCIDR)).To(ContainSubstring("flannel.1"))
+
+		expectCrossNodePing(ctx)
+	})
+
+	// When a node gets the pod CIDR of a node deleted while flanneld was down,
+	// the stale route of that deleted node competes with the cni0 route of the
+	// local pod subnet. flanneld must remove it at startup.
+	It("removes a stale route to the node's own pod subnet at startup", func(ctx SpecContext) {
+		ownCIDR, err := sharedCluster.podCIDR(ctx, kindWorker)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("verifying cni0 serves the local pod subnet on " + kindWorker)
+		Expect(nodeRoutes(kindWorker, ownCIDR)).To(ContainSubstring("cni0"))
+
+		// A higher metric than the cni0 route keeps local pods reachable
+		// until flanneld removes the stale route.
+		By("planting a stale route to the local pod subnet via flannel.1")
+		addNodeRoute(kindWorker, ownCIDR, "via", subnetIP(ownCIDR), "dev", "flannel.1", "onlink", "metric", "10")
+
+		restartFlannelAndWait(ctx)
+
+		By("verifying only the cni0 route to the local pod subnet remains")
+		Eventually(func() (string, error) {
+			return nodeRoutes(kindWorker, ownCIDR)
+		}).WithContext(ctx).WithTimeout(time.Minute).WithPolling(2 * time.Second).ShouldNot(ContainSubstring("flannel.1"))
+		Expect(nodeRoutes(kindWorker, ownCIDR)).To(ContainSubstring("cni0"))
+
+		expectCrossNodePing(ctx)
+	})
 })
+
+// restartFlannelAndWait rolls the flannel DaemonSet and waits for it to be ready.
+func restartFlannelAndWait(ctx context.Context) {
+	GinkgoHelper()
+	By("triggering a rolling restart of the flannel DaemonSet")
+	Expect(sharedCluster.restartFlannelDaemonSet(ctx)).To(Succeed())
+	Expect(sharedCluster.waitForFlannelRollout(ctx, 5*time.Minute)).To(Succeed())
+	Expect(sharedCluster.waitForSubnetEnv(ctx, 2*time.Minute)).To(Succeed())
+}
+
+// expectCrossNodePing checks connectivity between multitool1 and multitool2.
+func expectCrossNodePing(ctx context.Context) {
+	GinkgoHelper()
+	By("verifying pod-to-pod connectivity in both directions")
+	ip1, err := sharedCluster.podIP(ctx, "multitool1")
+	Expect(err).NotTo(HaveOccurred())
+	ip2, err := sharedCluster.podIP(ctx, "multitool2")
+	Expect(err).NotTo(HaveOccurred())
+	Expect(sharedCluster.waitForPing(ctx, "multitool1", ip2, time.Minute)).To(Succeed())
+	Expect(sharedCluster.waitForPing(ctx, "multitool2", ip1, time.Minute)).To(Succeed())
+}
+
+// addNodeRoute adds an IPv4 route on a kind node and removes it when the spec
+// ends, in case flanneld kept it.
+func addNodeRoute(node, cidr string, args ...string) {
+	GinkgoHelper()
+	route := append([]string{cidr}, args...)
+	out, err := sharedCluster.execOnNode(node, append([]string{"ip", "-4", "route", "add"}, route...)...)
+	Expect(err).NotTo(HaveOccurred(), "adding route %v on %s: %s", route, node, out)
+	DeferCleanup(func() {
+		_, _ = sharedCluster.execOnNode(node, append([]string{"ip", "-4", "route", "del"}, route...)...)
+	})
+}
+
+// nodeRoutes returns the IPv4 routes of a kind node whose destination is exactly cidr.
+func nodeRoutes(node, cidr string) (string, error) {
+	out, err := sharedCluster.execOnNode(node, "ip", "-4", "route", "show", "exact", cidr)
+	return strings.TrimSpace(out), err
+}
+
+// subnetIP returns the network address of cidr.
+func subnetIP(cidr string) string {
+	_, n, err := net.ParseCIDR(cidr)
+	Expect(err).NotTo(HaveOccurred())
+	return n.IP.String()
+}
+
+// unusedSubnets returns count /24 subnets of the IPv4 network that are not in used,
+// starting from the end of the network to stay clear of allocated node subnets.
+func unusedSubnets(network string, count int, used ...string) ([]string, error) {
+	_, n, err := net.ParseCIDR(network)
+	if err != nil {
+		return nil, err
+	}
+	ones, bits := n.Mask.Size()
+	if bits != 32 || ones > 24 {
+		return nil, fmt.Errorf("network %s must be an IPv4 network of /24 or larger", network)
+	}
+	inUse := map[string]bool{}
+	for _, u := range used {
+		inUse[u] = true
+	}
+	base := n.IP.To4()
+	start := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8 | uint32(base[3])
+	var subnets []string
+	for i := (uint32(1) << (24 - ones)) - 1; len(subnets) < count; i-- {
+		ip := start + i<<8
+		cidr := fmt.Sprintf("%d.%d.%d.0/24", byte(ip>>24), byte(ip>>16), byte(ip>>8))
+		if !inUse[cidr] {
+			subnets = append(subnets, cidr)
+		}
+		if i == 0 {
+			break
+		}
+	}
+	if len(subnets) < count {
+		return nil, fmt.Errorf("not enough free /24 subnets in %s", network)
+	}
+	return subnets, nil
+}
