@@ -73,6 +73,7 @@ func (be *IPIPBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup, 
 		},
 		SM:          be.sm,
 		BackendType: backendType,
+		Network:     config.Network.ToIPNet(),
 	}
 
 	attrs := &lease.LeaseAttrs{

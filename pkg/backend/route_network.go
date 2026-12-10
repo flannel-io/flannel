@@ -44,6 +44,10 @@ type RouteNetwork struct {
 	GetV6Route  func(lease *lease.Lease) *netlink.Route
 	Mtu         int
 	LinkIndex   int
+	// Network and IPv6Network are the flannel networks. Routes to subnets
+	// inside them that no remote lease owns are removed at startup.
+	Network     *net.IPNet
+	IPv6Network *net.IPNet
 }
 
 func (n *RouteNetwork) MTU() int {
@@ -70,6 +74,7 @@ func (n *RouteNetwork) Run(ctx context.Context) {
 
 	defer wg.Wait()
 
+	initial := true
 	for {
 		evtBatch, ok := <-evts
 		if !ok {
@@ -77,6 +82,36 @@ func (n *RouteNetwork) Run(ctx context.Context) {
 			return
 		}
 		n.handleSubnetEvents(evtBatch)
+		if initial {
+			// The first batch is the complete set of remote leases.
+			n.deleteStaleRoutes(evtBatch)
+			initial = false
+		}
+	}
+}
+
+func (n *RouteNetwork) deleteStaleRoutes(batch []lease.Event) {
+	var expected, v6Expected []*net.IPNet
+	for _, evt := range batch {
+		if evt.Type != lease.EventAdded || evt.Lease.Attrs.BackendType != n.BackendType {
+			continue
+		}
+		if evt.Lease.EnableIPv4 && n.GetRoute != nil {
+			expected = append(expected, n.GetRoute(&evt.Lease).Dst)
+		}
+		if evt.Lease.EnableIPv6 && n.GetV6Route != nil {
+			v6Expected = append(v6Expected, n.GetV6Route(&evt.Lease).Dst)
+		}
+	}
+	links := []int{n.LinkIndex}
+	if n.ExtIface != nil && n.ExtIface.Iface != nil {
+		links = append(links, n.ExtIface.Iface.Index)
+	}
+	if n.GetRoute != nil {
+		DeleteStaleRoutes(netlink.FAMILY_V4, n.Network, expected, links)
+	}
+	if n.GetV6Route != nil {
+		DeleteStaleRoutes(netlink.FAMILY_V6, n.IPv6Network, v6Expected, links)
 	}
 }
 

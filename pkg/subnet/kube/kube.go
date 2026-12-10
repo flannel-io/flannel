@@ -519,6 +519,16 @@ func (ksm *kubeSubnetManager) AcquireLease(ctx context.Context, attrs *lease.Lea
 
 // WatchLeases waits for the kubeSubnetManager to provide an event in case something relevant changed in the node data
 func (ksm *kubeSubnetManager) WatchLeases(ctx context.Context, receiver chan []lease.LeaseWatchResult) error {
+	// Start with a snapshot of the synced node cache so that the watcher
+	// knows the complete set of leases before processing individual events.
+	if ksm.nodeStore != nil {
+		select {
+		case receiver <- []lease.LeaseWatchResult{{Snapshot: ksm.leasesSnapshot()}}:
+		case <-ctx.Done():
+			close(receiver)
+			return ctx.Err()
+		}
+	}
 	for {
 		select {
 		case event := <-ksm.events:
@@ -531,6 +541,27 @@ func (ksm *kubeSubnetManager) WatchLeases(ctx context.Context, receiver chan []l
 			return ctx.Err()
 		}
 	}
+}
+
+// leasesSnapshot returns the leases of all flannel-managed nodes in the node cache.
+func (ksm *kubeSubnetManager) leasesSnapshot() []lease.Lease {
+	leases := []lease.Lease{}
+	for _, obj := range ksm.nodeStore.List() {
+		n, ok := obj.(*v1.Node)
+		if !ok {
+			continue
+		}
+		if s, ok := n.Annotations[ksm.annotations.SubnetKubeManaged]; !ok || s != "true" {
+			continue
+		}
+		l, err := ksm.nodeToLease(*n)
+		if err != nil {
+			log.Infof("Error turning node %q to lease: %v", n.Name, err)
+			continue
+		}
+		leases = append(leases, l)
+	}
+	return leases
 }
 
 func (ksm *kubeSubnetManager) Run(ctx context.Context) {

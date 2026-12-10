@@ -47,6 +47,11 @@ type network struct {
 	// written again after the VXLAN device is recreated. It is only used
 	// from the Run loop.
 	knownLeases lease.LeaseWatcher
+
+	// network and v6Network are the flannel networks. Routes to subnets
+	// inside them that no remote lease owns are removed at startup.
+	network   *net.IPNet
+	v6Network *net.IPNet
 }
 
 // recreatedDevices carries the devices built by reCreateVxlan back to the
@@ -100,6 +105,7 @@ func (nw *network) Run(ctx context.Context) {
 
 	defer wg.Wait()
 
+	initial := true
 	for {
 		select {
 		case evtBatch, ok := <-leaseEvents:
@@ -109,6 +115,11 @@ func (nw *network) Run(ctx context.Context) {
 			}
 			nw.knownLeases.Update(evtBatch)
 			nw.handleSubnetEvents(evtBatch)
+			if initial {
+				// The first batch is the complete set of remote leases.
+				nw.deleteStaleRoutes()
+				initial = false
+			}
 
 		case _, ok := <-vxlanMissingChan:
 			if !ok {
@@ -174,6 +185,30 @@ func (nw *network) deviceMACs() (mac, v6MAC net.HardwareAddr) {
 		v6MAC = nw.v6Dev.MACAddr()
 	}
 	return mac, v6MAC
+}
+
+// deleteStaleRoutes removes the routes left behind by a previous run for
+// subnets that are not owned by any known remote lease.
+func (nw *network) deleteStaleRoutes() {
+	var expected, v6Expected []*net.IPNet
+	for _, l := range nw.knownLeases.Leases {
+		if l.EnableIPv4 {
+			expected = append(expected, l.Subnet.ToIPNet())
+		}
+		if l.EnableIPv6 && l.IPv6Subnet.IP != nil {
+			v6Expected = append(v6Expected, l.IPv6Subnet.ToIPNet())
+		}
+	}
+	var links []int
+	if nw.ExtIface != nil && nw.ExtIface.Iface != nil {
+		links = append(links, nw.ExtIface.Iface.Index)
+	}
+	if nw.dev != nil {
+		backend.DeleteStaleRoutes(netlink.FAMILY_V4, nw.network, expected, append(links, nw.dev.link.Attrs().Index))
+	}
+	if nw.v6Dev != nil {
+		backend.DeleteStaleRoutes(netlink.FAMILY_V6, nw.v6Network, v6Expected, append(links, nw.v6Dev.link.Attrs().Index))
+	}
 }
 
 // knownLeaseEvents returns an EventAdded for every known remote lease.

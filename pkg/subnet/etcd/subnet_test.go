@@ -278,13 +278,10 @@ func TestWatchLeaseRemoved(t *testing.T) {
 	events := make(chan []lease.Event)
 	go subnet.WatchLeases(ctx, sm, l, events)
 
-	// evtBatch := <-events
-
-	// for _, evt := range evtBatch {
-	// 	if evt.Lease.Key() == l.Key() {
-	// 		t.Errorf("WatchLeases returned our own lease")
-	// 	}
-	// }
+	// The initial snapshot is always delivered, even when there are no other leases.
+	if evtBatch := <-events; len(evtBatch) != 0 {
+		t.Fatalf("expected an empty initial snapshot batch, got %#v", evtBatch)
+	}
 
 	expected := ip.IP4Net{IP: ip.MustParseIP4("10.3.31.0"), PrefixLen: 24}
 	// Sanity check to make sure acquired lease is not this.

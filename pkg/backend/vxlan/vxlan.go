@@ -153,7 +153,17 @@ func (be *VXLANBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup,
 		return nil, err
 	}
 
-	return newNetwork(be.subnetMgr, be.extIface, dev, v6Dev, ip.IP4Net{}, lease, cfg.MTU)
+	nw, err := newNetwork(be.subnetMgr, be.extIface, dev, v6Dev, ip.IP4Net{}, lease, cfg.MTU)
+	if err != nil {
+		return nil, err
+	}
+	if config.EnableIPv4 {
+		nw.network = config.Network.ToIPNet()
+	}
+	if config.EnableIPv6 {
+		nw.v6Network = config.IPv6Network.ToIPNet()
+	}
+	return nw, nil
 }
 
 type VXLANConfig struct {

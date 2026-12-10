@@ -23,6 +23,7 @@ import (
 	"github.com/flannel-io/flannel/pkg/lease"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func TestContainsCIDR(t *testing.T) {
@@ -116,5 +117,65 @@ func TestHandleUpdateLeaseEvent(t *testing.T) {
 		if actual := len(ksm.events) == 1; actual != tc.expected {
 			t.Errorf("%s: expected lease event %t, but was %t.", tc.name, tc.expected, actual)
 		}
+	}
+}
+
+func TestWatchLeasesStartsWithSnapshot(t *testing.T) {
+	a, err := newAnnotations("flannel.alpha.coreos.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newNode := func(name, podCIDR string, managed bool) *v1.Node {
+		n := &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name,
+				Annotations: map[string]string{
+					a.BackendType:     "vxlan",
+					a.BackendData:     `{"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:01"}`,
+					a.BackendPublicIP: "192.0.2.10",
+				},
+			},
+			Spec: v1.NodeSpec{PodCIDRs: []string{podCIDR}},
+		}
+		if managed {
+			n.Annotations[a.SubnetKubeManaged] = "true"
+		}
+		return n
+	}
+
+	store := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	for _, n := range []*v1.Node{
+		newNode("node1", "10.244.1.0/24", true),
+		newNode("node2", "10.244.2.0/24", true),
+		newNode("unmanaged", "10.244.3.0/24", false),
+	} {
+		if err := store.Add(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ksm := &kubeSubnetManager{
+		enableIPv4:  true,
+		annotations: a,
+		events:      make(chan lease.Event),
+		nodeStore:   store,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	receiver := make(chan []lease.LeaseWatchResult)
+	go func() { _ = ksm.WatchLeases(ctx, receiver) }()
+
+	results := <-receiver
+	if len(results) != 1 || len(results[0].Events) != 0 {
+		t.Fatalf("expected a single snapshot result, got %#v", results)
+	}
+	subnets := map[string]bool{}
+	for _, l := range results[0].Snapshot {
+		subnets[l.Subnet.String()] = true
+	}
+	if len(subnets) != 2 || !subnets["10.244.1.0/24"] || !subnets["10.244.2.0/24"] {
+		t.Errorf("unexpected snapshot subnets: %v", subnets)
 	}
 }

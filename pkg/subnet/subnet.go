@@ -124,6 +124,10 @@ func WatchLeases(ctx context.Context, sm Manager, ownLease *lease.Lease, receive
 			return
 		}
 	}()
+	// The first result is the initial snapshot of all leases. Its batch is
+	// always forwarded, even when empty, so that receivers know the full set
+	// of remote leases (e.g. to remove routes left behind by a previous run).
+	initial := true
 	for watchResults := range leaseWatchChan {
 		for _, wr := range watchResults {
 			var batch []lease.Event
@@ -137,9 +141,10 @@ func WatchLeases(ctx context.Context, sm Manager, ownLease *lease.Lease, receive
 			for i := range batch {
 				log.Infof("Batch elem [%d] is { %#v }", i, batch[i])
 			}
-			if len(batch) > 0 {
+			if len(batch) > 0 || initial {
 				receiver <- batch
 			}
+			initial = false
 		}
 	}
 
