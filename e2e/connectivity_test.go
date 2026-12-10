@@ -27,6 +27,7 @@ import (
 type backendSpec struct {
 	name         string
 	backend      string // flannel backend type (name without the -nftables suffix)
+	cniDelegate  string // CNI plugin flannel delegates to; empty means the default bridge
 	enableNFT    bool
 	amd64Only    bool
 	hasPerf      bool
@@ -36,6 +37,7 @@ type backendSpec struct {
 var backendSpecs = []backendSpec{
 	{name: "vxlan", backend: "vxlan", hasPerf: true, supportsIPv6: true},
 	{name: "vxlan-nftables", backend: "vxlan", enableNFT: true, supportsIPv6: true},
+	{name: "vxlan-ptp", backend: "vxlan", cniDelegate: "ptp"},
 	{name: "wireguard", backend: "wireguard", hasPerf: true, supportsIPv6: true},
 	{name: "host-gw", backend: "host-gw", hasPerf: true, supportsIPv6: true},
 	{name: "ipip", backend: "ipip", hasPerf: true},
@@ -63,15 +65,23 @@ var _ = Describe("flannel backends", func() {
 			})
 
 			It("provides pod-to-pod connectivity", func(ctx SpecContext) {
-				prepareTest(ctx, sharedCluster, spec.backend, spec.enableNFT, false)
+				prepareTest(ctx, sharedCluster, spec.backend, spec.cniDelegate, spec.enableNFT, false)
 				pings(ctx, sharedCluster)
 				sharedCluster.checkRules(ctx, spec.enableNFT)
 				Expect(sharedCluster.deleteFlannel(ctx)).To(Succeed())
 			})
 
+			if spec.cniDelegate != "" {
+				It("reaches a ClusterIP service backed by a pod on the same node", func(ctx SpecContext) {
+					prepareTest(ctx, sharedCluster, spec.backend, spec.cniDelegate, spec.enableNFT, false)
+					sameNodeService(ctx, sharedCluster)
+					Expect(sharedCluster.deleteFlannel(ctx)).To(Succeed())
+				})
+			}
+
 			if spec.hasPerf {
 				It("passes iperf3 throughput test", func(ctx SpecContext) {
-					prepareTest(ctx, sharedCluster, spec.backend, spec.enableNFT, false)
+					prepareTest(ctx, sharedCluster, spec.backend, spec.cniDelegate, spec.enableNFT, false)
 					perf(ctx, sharedCluster)
 					Expect(sharedCluster.deleteFlannel(ctx)).To(Succeed())
 				})
@@ -101,7 +111,7 @@ var _ = Describe("flannel dual-stack backends", func() {
 			})
 
 			It("provides dual-stack pod-to-pod connectivity", func(ctx SpecContext) {
-				prepareTest(ctx, sharedCluster, spec.backend, spec.enableNFT, true)
+				prepareTest(ctx, sharedCluster, spec.backend, spec.cniDelegate, spec.enableNFT, true)
 				pings(ctx, sharedCluster)
 				pingsV6(ctx, sharedCluster)
 				sharedCluster.checkRules(ctx, spec.enableNFT)
@@ -114,14 +124,14 @@ var _ = Describe("flannel dual-stack backends", func() {
 
 // prepareTest installs flannel and waits for the cluster to be ready, mirroring
 // the bash prepare_test function.
-func prepareTest(ctx context.Context, kc *kindCluster, backend string, enableNFT, enableIPv6 bool) {
+func prepareTest(ctx context.Context, kc *kindCluster, backend, cniDelegate string, enableNFT, enableIPv6 bool) {
 	GinkgoHelper()
 
 	By("cleaning up test pods from prior spec")
 	Expect(kc.deleteTestPods(ctx)).To(Succeed())
 
 	By("installing flannel with backend " + backend)
-	Expect(kc.installFlannel(ctx, backend, enableNFT, enableIPv6)).To(Succeed())
+	Expect(kc.installFlannel(ctx, backend, cniDelegate, enableNFT, enableIPv6)).To(Succeed())
 
 	By("waiting for the flannel DaemonSet to roll out")
 	Expect(kc.waitForFlannelRollout(ctx, 5*time.Minute)).To(Succeed())
@@ -134,6 +144,46 @@ func prepareTest(ctx context.Context, kc *kindCluster, backend string, enableNFT
 
 	By("waiting for coredns to be ready")
 	Expect(kc.waitForCoreDNS(ctx, 5*time.Minute)).To(Succeed())
+}
+
+// sameNodeService checks that a pod can reach a ClusterIP service whose only
+// endpoint runs on the same node. With the bridge delegate and kube-proxy in
+// iptables mode this path depends on br_netfilter; other delegates (e.g. ptp)
+// must work without it.
+func sameNodeService(ctx context.Context, kc *kindCluster) {
+	GinkgoHelper()
+
+	const (
+		name   = "svc-web"
+		client = "svc-client"
+		port   = int32(80)
+	)
+	cleanup := func(ctx context.Context) {
+		Expect(kc.deletePod(ctx, "default", client)).To(Succeed())
+		Expect(kc.deleteService(ctx, "default", name)).To(Succeed())
+		Expect(kc.deleteDeployment(ctx, "default", name)).To(Succeed())
+	}
+	// Safety net if an assertion below fails; deletes are idempotent.
+	DeferCleanup(cleanup)
+
+	By("creating a single-replica backend on the control-plane node")
+	Expect(kc.createDeployment(ctx, name, multitoolImage, 1, port, kindControlPlane)).To(Succeed())
+	Expect(kc.waitForDeploymentReady(ctx, "default", name, 2*time.Minute)).To(Succeed())
+
+	Expect(kc.createClusterIPService(ctx, name, map[string]string{"app": name}, port, port)).To(Succeed())
+	clusterIP, err := kc.serviceClusterIP(ctx, "default", name)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(clusterIP).NotTo(BeEmpty())
+
+	By("creating the client pod on the same node")
+	Expect(kc.createTestPod(ctx, client, kindControlPlane)).To(Succeed())
+	Expect(kc.waitForPodReady(ctx, "default", client, time.Minute)).To(Succeed())
+
+	By("curling the service ClusterIP " + clusterIP)
+	Expect(kc.waitForHTTPOK(ctx, client, "http://"+clusterIP, time.Minute)).
+		To(Succeed(), "same-node service was not reachable via ClusterIP %s", clusterIP)
+
+	cleanup(ctx)
 }
 
 // pings creates two multitool pods on separate nodes and verifies bidirectional
