@@ -120,8 +120,10 @@ func (nw *network) Run(ctx context.Context) {
 			// Offload recreate so this loop doesn’t block handleSubnetEvents.
 			// The new devices are handed back through vxlanRecreatedChan so
 			// that this loop installs them and re-applies the known leases.
+			// The MAC addresses are read here, where nw.dev is written.
+			prevMAC, prevV6MAC := nw.deviceMACs()
 			go func() {
-				dev, v6Dev, err := nw.reCreateVxlan(ctx)
+				dev, v6Dev, err := nw.reCreateVxlan(ctx, prevMAC, prevV6MAC)
 				if err != nil {
 					log.Errorf("failed to recreate vxlan: %v", err)
 					return
@@ -158,6 +160,20 @@ func (nw *network) useRecreatedDevices(recreated recreatedDevices) {
 	}
 	log.Infof("re-applying %d known subnet lease(s) to the recreated vxlan device", len(batch))
 	nw.handleSubnetEvents(batch)
+}
+
+// deviceMACs returns the MAC addresses of the current VXLAN devices. The
+// other nodes reach this node through them: their ARP and FDB entries for
+// this node hold these addresses, and recreating a device publishes no new
+// lease, so a recreated device has to keep them.
+func (nw *network) deviceMACs() (mac, v6MAC net.HardwareAddr) {
+	if nw.dev != nil {
+		mac = nw.dev.MACAddr()
+	}
+	if nw.v6Dev != nil {
+		v6MAC = nw.v6Dev.MACAddr()
+	}
+	return mac, v6MAC
 }
 
 // knownLeaseEvents returns an EventAdded for every known remote lease.
@@ -282,7 +298,7 @@ func linkResubscribe(ctx context.Context, subscribe linkSubscribeFunc, retryDela
 // reCreateVxlan builds new VXLAN devices once the external interface is back.
 // It does not modify nw.dev or nw.v6Dev; the caller installs the returned
 // devices from the Run loop.
-func (nw *network) reCreateVxlan(ctx context.Context) (*vxlanDevice, *vxlanDevice, error) {
+func (nw *network) reCreateVxlan(ctx context.Context, prevMAC, prevV6MAC net.HardwareAddr) (*vxlanDevice, *vxlanDevice, error) {
 	backoff := time.Second
 	maxBackoff := 30 * time.Second
 
@@ -350,7 +366,7 @@ func (nw *network) reCreateVxlan(ctx context.Context) (*vxlanDevice, *vxlanDevic
 		// when their family is disabled, so the v4-only and v6-only
 		// paths see the same shape: createVXLANDevice already gates
 		// the v4 / v6 code paths on config.EnableIPv4 / EnableIPv6.
-		dev, v6Dev, err := createVXLANDevice(ctx, config, cfg, nw.subnetMgr, extIface.Index, ifaceAddr, ifaceAddrV6)
+		dev, v6Dev, err := createVXLANDevice(ctx, config, cfg, nw.subnetMgr, extIface.Index, ifaceAddr, ifaceAddrV6, prevMAC, prevV6MAC)
 		if err != nil {
 			log.Errorf("failed to create vxlan device: %v", err)
 			retryAfterBackoff(&backoff, maxBackoff)
