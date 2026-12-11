@@ -110,15 +110,24 @@ func (n *RouteNetwork) deleteStaleRoutes(batch []lease.Event) {
 			v6Expected = append(v6Expected, n.GetV6Route(&evt.Lease).Dst)
 		}
 	}
-	links := []int{n.LinkIndex}
-	if n.ExtIface != nil && n.ExtIface.Iface != nil {
-		links = append(links, n.ExtIface.Iface.Index)
+	// host-gw routes use the external interface, which is not owned by flannel.
+	var tunnelLinks []int
+	if n.ExtIface == nil || n.ExtIface.Iface == nil || n.LinkIndex != n.ExtIface.Iface.Index {
+		tunnelLinks = []int{n.LinkIndex}
 	}
-	if n.GetRoute != nil {
-		DeleteStaleRoutes(netlink.FAMILY_V4, n.Network, expected, links)
+	if n.GetRoute != nil && n.SubnetLease != nil {
+		DeleteStaleRoutes(netlink.FAMILY_V4, StaleRouteScope{
+			Network:     n.Network,
+			PrefixLen:   int(n.SubnetLease.Subnet.PrefixLen),
+			TunnelLinks: tunnelLinks,
+		}, expected)
 	}
-	if n.GetV6Route != nil {
-		DeleteStaleRoutes(netlink.FAMILY_V6, n.IPv6Network, v6Expected, links)
+	if n.GetV6Route != nil && n.SubnetLease != nil {
+		DeleteStaleRoutes(netlink.FAMILY_V6, StaleRouteScope{
+			Network:     n.IPv6Network,
+			PrefixLen:   int(n.SubnetLease.IPv6Subnet.PrefixLen),
+			TunnelLinks: tunnelLinks,
+		}, v6Expected)
 	}
 }
 
@@ -204,9 +213,14 @@ func routeAdd(route *netlink.Route, ipFamily int, addToRouteList, removeFromRout
 	}
 
 	if len(routeList) > 0 && routeEqual(routeList[0], *route) {
-		// Same Dst and same Gw, keep it and do not attempt to add it.
-		log.Infof("Route to %v already exists, skipping.", route)
-	} else if err := netlink.RouteAdd(route); err != nil {
+		if routeList[0].Protocol == RouteProtocol {
+			// Same Dst and same Gw, keep it and do not attempt to add it.
+			log.Infof("Route to %v already exists, skipping.", route)
+		} else if err := netlink.RouteReplace(Tagged(*route)); err != nil {
+			// Created by an older flannel version: tag it in place.
+			log.Errorf("Error tagging route to %v: %s", route, err)
+		}
+	} else if err := netlink.RouteAdd(Tagged(*route)); err != nil {
 		log.Errorf("Error adding route to %v: %s", route, err)
 		return
 	}
@@ -287,7 +301,7 @@ func (n *RouteNetwork) checkSubnetExistInRoutes(routes []netlink.Route, ipFamily
 			}
 
 			if !exist {
-				if err := netlink.RouteAdd(&route); err != nil {
+				if err := netlink.RouteAdd(Tagged(route)); err != nil {
 					if nerr, ok := err.(net.Error); !ok {
 						log.Errorf("Error recovering route to %v: %v, %v", route.Dst, route.Gw, nerr)
 					}
