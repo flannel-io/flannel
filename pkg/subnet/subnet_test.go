@@ -15,8 +15,11 @@
 package subnet
 
 import (
-	"github.com/flannel-io/flannel/pkg/ip"
+	"context"
 	"testing"
+
+	"github.com/flannel-io/flannel/pkg/ip"
+	"github.com/flannel-io/flannel/pkg/lease"
 )
 
 func TestSubnetNodev4(t *testing.T) {
@@ -100,4 +103,51 @@ func TestSubnetNodeInvalid(t *testing.T) {
 		}
 	}
 
+}
+
+type fakeLeaseManager struct {
+	Manager
+	results []lease.LeaseWatchResult
+}
+
+func (m *fakeLeaseManager) WatchLeases(ctx context.Context, receiver chan []lease.LeaseWatchResult) error {
+	for _, r := range m.results {
+		receiver <- []lease.LeaseWatchResult{r}
+	}
+	close(receiver)
+	return nil
+}
+
+func TestWatchLeasesWithInitialStatus(t *testing.T) {
+	remote := lease.Lease{
+		EnableIPv4: true,
+		Subnet:     ip.IP4Net{IP: ip.MustParseIP4("10.1.2.0"), PrefixLen: 24},
+	}
+	for _, tc := range []struct {
+		name     string
+		first    lease.LeaseWatchResult
+		complete bool
+	}{
+		{"complete snapshot", lease.LeaseWatchResult{Snapshot: []lease.Lease{remote}}, true},
+		{"empty snapshot", lease.LeaseWatchResult{}, true},
+		{"incomplete snapshot", lease.LeaseWatchResult{Snapshot: []lease.Lease{remote}, Incomplete: true}, false},
+		{"events", lease.LeaseWatchResult{Events: []lease.Event{{Type: lease.EventAdded, Lease: remote}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := &fakeLeaseManager{results: []lease.LeaseWatchResult{tc.first, tc.first}}
+			receiver := make(chan []lease.Event, 3)
+			calls := 0
+			var complete bool
+			WatchLeasesWithInitialStatus(context.Background(), sm, &lease.Lease{}, receiver, func(c bool) {
+				calls++
+				complete = c
+			})
+			if calls != 1 || complete != tc.complete {
+				t.Errorf("got %d calls with complete=%v, want 1 call with complete=%v", calls, complete, tc.complete)
+			}
+			if batch, ok := <-receiver; !ok || len(batch) != len(tc.first.Snapshot)+len(tc.first.Events) {
+				t.Errorf("unexpected initial batch %#v", batch)
+			}
+		})
+	}
 }

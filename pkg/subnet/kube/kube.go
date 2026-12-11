@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -519,9 +520,34 @@ func (ksm *kubeSubnetManager) AcquireLease(ctx context.Context, attrs *lease.Lea
 
 // WatchLeases waits for the kubeSubnetManager to provide an event in case something relevant changed in the node data
 func (ksm *kubeSubnetManager) WatchLeases(ctx context.Context, receiver chan []lease.LeaseWatchResult) error {
+	// Start with a snapshot of the synced node cache so that the watcher
+	// knows the complete set of leases before processing individual events.
+	// The informer has already queued an Added event for each of these leases;
+	// bootstrap holds them so that those duplicates can be dropped.
+	var bootstrap map[string]lease.Lease
+	if ksm.nodeStore != nil {
+		leases, complete := ksm.leasesSnapshot()
+		bootstrap = make(map[string]lease.Lease, len(leases))
+		for _, l := range leases {
+			bootstrap[leaseKey(l)] = l
+		}
+		select {
+		case receiver <- []lease.LeaseWatchResult{{Snapshot: leases, Incomplete: !complete}}:
+		case <-ctx.Done():
+			close(receiver)
+			return ctx.Err()
+		}
+	}
 	for {
 		select {
 		case event := <-ksm.events:
+			key := leaseKey(event.Lease)
+			if l, ok := bootstrap[key]; ok {
+				delete(bootstrap, key)
+				if event.Type == lease.EventAdded && reflect.DeepEqual(l, event.Lease) {
+					continue
+				}
+			}
 			receiver <- []lease.LeaseWatchResult{
 				{
 					Events: []lease.Event{event},
@@ -531,6 +557,34 @@ func (ksm *kubeSubnetManager) WatchLeases(ctx context.Context, receiver chan []l
 			return ctx.Err()
 		}
 	}
+}
+
+func leaseKey(l lease.Lease) string {
+	return l.Subnet.String() + "," + l.IPv6Subnet.String()
+}
+
+// leasesSnapshot returns the leases of all flannel-managed nodes in the node
+// cache. complete is false if the lease of some of these nodes is missing.
+func (ksm *kubeSubnetManager) leasesSnapshot() (leases []lease.Lease, complete bool) {
+	leases = []lease.Lease{}
+	complete = true
+	for _, obj := range ksm.nodeStore.List() {
+		n, ok := obj.(*v1.Node)
+		if !ok {
+			continue
+		}
+		if s, ok := n.Annotations[ksm.annotations.SubnetKubeManaged]; !ok || s != "true" {
+			continue
+		}
+		l, err := ksm.nodeToLease(*n)
+		if err != nil {
+			log.Infof("Error turning node %q to lease: %v", n.Name, err)
+			complete = false
+			continue
+		}
+		leases = append(leases, l)
+	}
+	return leases, complete
 }
 
 func (ksm *kubeSubnetManager) Run(ctx context.Context) {

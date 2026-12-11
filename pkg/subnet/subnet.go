@@ -110,6 +110,13 @@ type Manager interface {
 // of handling "fall-behind" logic where the history window has advanced too far
 // and it needs to diff the latest snapshot with its saved state and generate events
 func WatchLeases(ctx context.Context, sm Manager, ownLease *lease.Lease, receiver chan []lease.Event) {
+	WatchLeasesWithInitialStatus(ctx, sm, ownLease, receiver, nil)
+}
+
+// WatchLeasesWithInitialStatus is like WatchLeases, but calls initialComplete,
+// before the first batch is sent on receiver, to report whether that batch
+// holds the complete set of remote leases.
+func WatchLeasesWithInitialStatus(ctx context.Context, sm Manager, ownLease *lease.Lease, receiver chan []lease.Event, initialComplete func(bool)) {
 
 	// LeaseWatcher is initiated with the Lease of the local node
 	lw := &lease.LeaseWatcher{
@@ -124,6 +131,10 @@ func WatchLeases(ctx context.Context, sm Manager, ownLease *lease.Lease, receive
 			return
 		}
 	}()
+	// The first result is the initial snapshot of all leases. Its batch is
+	// always forwarded, even when empty, so that receivers know the full set
+	// of remote leases (e.g. to remove routes left behind by a previous run).
+	initial := true
 	for watchResults := range leaseWatchChan {
 		for _, wr := range watchResults {
 			var batch []lease.Event
@@ -137,9 +148,13 @@ func WatchLeases(ctx context.Context, sm Manager, ownLease *lease.Lease, receive
 			for i := range batch {
 				log.Infof("Batch elem [%d] is { %#v }", i, batch[i])
 			}
-			if len(batch) > 0 {
+			if initial && initialComplete != nil {
+				initialComplete(len(wr.Events) == 0 && !wr.Incomplete)
+			}
+			if len(batch) > 0 || initial {
 				receiver <- batch
 			}
+			initial = false
 		}
 	}
 

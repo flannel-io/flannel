@@ -47,6 +47,11 @@ type network struct {
 	// written again after the VXLAN device is recreated. It is only used
 	// from the Run loop.
 	knownLeases lease.LeaseWatcher
+
+	// network and v6Network are the flannel networks. Routes to subnets
+	// inside them that no remote lease owns are removed at startup.
+	network   *net.IPNet
+	v6Network *net.IPNet
 }
 
 // recreatedDevices carries the devices built by reCreateVxlan back to the
@@ -85,8 +90,12 @@ func (nw *network) Run(ctx context.Context) {
 	nw.knownLeases.OwnLease = nw.SubnetLease
 
 	wg.Add(1)
+	// Set before the first batch is sent on leaseEvents.
+	var initialComplete bool
 	go func() {
-		subnet.WatchLeases(ctx, nw.subnetMgr, nw.SubnetLease, leaseEvents)
+		subnet.WatchLeasesWithInitialStatus(ctx, nw.subnetMgr, nw.SubnetLease, leaseEvents, func(complete bool) {
+			initialComplete = complete
+		})
 		log.V(1).Info("WatchLeases exited")
 		wg.Done()
 	}()
@@ -100,6 +109,7 @@ func (nw *network) Run(ctx context.Context) {
 
 	defer wg.Wait()
 
+	initial := true
 	for {
 		select {
 		case evtBatch, ok := <-leaseEvents:
@@ -109,6 +119,14 @@ func (nw *network) Run(ctx context.Context) {
 			}
 			nw.knownLeases.Update(evtBatch)
 			nw.handleSubnetEvents(evtBatch)
+			if initial {
+				if initialComplete {
+					nw.deleteStaleRoutes()
+				} else {
+					log.Warning("Initial set of leases is incomplete, not removing stale routes")
+				}
+				initial = false
+			}
 
 		case _, ok := <-vxlanMissingChan:
 			if !ok {
@@ -174,6 +192,34 @@ func (nw *network) deviceMACs() (mac, v6MAC net.HardwareAddr) {
 		v6MAC = nw.v6Dev.MACAddr()
 	}
 	return mac, v6MAC
+}
+
+// deleteStaleRoutes removes the routes left behind by a previous run for
+// subnets that are not owned by any known remote lease.
+func (nw *network) deleteStaleRoutes() {
+	var expected, v6Expected []*net.IPNet
+	for _, l := range nw.knownLeases.Leases {
+		if l.EnableIPv4 {
+			expected = append(expected, l.Subnet.ToIPNet())
+		}
+		if l.EnableIPv6 && l.IPv6Subnet.IP != nil {
+			v6Expected = append(v6Expected, l.IPv6Subnet.ToIPNet())
+		}
+	}
+	if nw.dev != nil && nw.SubnetLease != nil {
+		backend.DeleteStaleRoutes(netlink.FAMILY_V4, backend.StaleRouteScope{
+			Network:     nw.network,
+			PrefixLen:   int(nw.SubnetLease.Subnet.PrefixLen),
+			TunnelLinks: []int{nw.dev.link.Attrs().Index},
+		}, expected)
+	}
+	if nw.v6Dev != nil && nw.SubnetLease != nil {
+		backend.DeleteStaleRoutes(netlink.FAMILY_V6, backend.StaleRouteScope{
+			Network:     nw.v6Network,
+			PrefixLen:   int(nw.SubnetLease.IPv6Subnet.PrefixLen),
+			TunnelLinks: []int{nw.v6Dev.link.Attrs().Index},
+		}, v6Expected)
+	}
 }
 
 // knownLeaseEvents returns an EventAdded for every known remote lease.
@@ -495,7 +541,7 @@ func (nw *network) handleSubnetEvents(batch []lease.Event) {
 					log.V(2).Infof("Adding direct route to subnet: %s PublicIP: %s", sn, attrs.PublicIP)
 
 					if err := retry.Do(func() error {
-						return netlink.RouteReplace(&directRoute)
+						return netlink.RouteReplace(backend.Tagged(directRoute))
 					}); err != nil {
 						log.Errorf("Error adding route to %v via %v: %v", sn, attrs.PublicIP, err)
 						continue
@@ -527,7 +573,7 @@ func (nw *network) handleSubnetEvents(batch []lease.Event) {
 					// Set the route - the kernel would ARP for the Gw IP address if it hadn't already been set above so make sure
 					// this is done last.
 					if err := retry.Do(func() error {
-						return netlink.RouteReplace(&vxlanRoute)
+						return netlink.RouteReplace(backend.Tagged(vxlanRoute))
 					}); err != nil {
 						log.Errorf("failed to add vxlanRoute (%s -> %s): %v", vxlanRoute.Dst, vxlanRoute.Gw, err)
 
@@ -549,7 +595,7 @@ func (nw *network) handleSubnetEvents(batch []lease.Event) {
 					log.V(2).Infof("Adding v6 direct route to v6 subnet: %s PublicIPv6: %s", v6Sn, attrs.PublicIPv6)
 
 					if err := retry.Do(func() error {
-						return netlink.RouteReplace(&v6DirectRoute)
+						return netlink.RouteReplace(backend.Tagged(v6DirectRoute))
 					}); err != nil {
 						log.Errorf("Error adding v6 route to %v via %v: %v", v6Sn, attrs.PublicIPv6, err)
 						continue
@@ -579,7 +625,7 @@ func (nw *network) handleSubnetEvents(batch []lease.Event) {
 					// Set the route - the kernel would ARP for the Gw IP address if it hadn't already been set above so make sure
 					// this is done last.
 					if err := retry.Do(func() error {
-						return netlink.RouteReplace(&v6VxlanRoute)
+						return netlink.RouteReplace(backend.Tagged(v6VxlanRoute))
 					}); err != nil {
 						log.Errorf("failed to add v6 vxlanRoute (%s -> %s): %v", v6VxlanRoute.Dst, v6VxlanRoute.Gw, err)
 
