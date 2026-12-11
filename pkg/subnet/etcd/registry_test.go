@@ -610,3 +610,39 @@ func TestWatchSubnetSurvivesCompactionAfterReconnect(t *testing.T) {
 		t.Fatal("watch recovered but stopped delivering live events")
 	}
 }
+
+func TestLeasesWatchResetReportsSkippedSubnets(t *testing.T) {
+	integration.BeforeTestExternal(t)
+
+	clus := integration.NewCluster(t, &integration.ClusterConfig{Size: 1})
+	defer clus.Terminate(t)
+
+	ctx := context.Background()
+	r, kvApi := newTestEtcdRegistry(t, ctx, clus.RandClient())
+
+	sn := ip.IP4Net{IP: ip.MustParseIP4("10.1.5.0"), PrefixLen: 24}
+	attrs := &lease.LeaseAttrs{PublicIP: ip.MustParseIP4("1.2.3.4")}
+	if _, err := r.createSubnet(ctx, sn, ip.IP6Net{}, attrs, 24*time.Hour); err != nil {
+		t.Fatal("Failed to create subnet lease", err)
+	}
+
+	wr, err := r.leasesWatchReset(ctx)
+	if err != nil {
+		t.Fatal("leasesWatchReset failed", err)
+	}
+	if wr.Incomplete || len(wr.Snapshot) != 1 {
+		t.Fatalf("leasesWatchReset returned %#v, want a complete snapshot with 1 lease", wr)
+	}
+
+	if _, err := kvApi.Put(ctx, "/coreos.com/network/subnets/not-a-subnet", "{}"); err != nil {
+		t.Fatal("Failed to create malformed entry", err)
+	}
+
+	wr, err = r.leasesWatchReset(ctx)
+	if err != nil {
+		t.Fatal("leasesWatchReset failed", err)
+	}
+	if !wr.Incomplete || len(wr.Snapshot) != 1 {
+		t.Fatalf("leasesWatchReset returned %#v, want an incomplete snapshot with 1 lease", wr)
+	}
+}

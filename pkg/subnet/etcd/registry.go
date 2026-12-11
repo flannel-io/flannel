@@ -170,33 +170,43 @@ func (esr *etcdSubnetRegistry) getNetworkConfig(ctx context.Context) (string, er
 // It returns the leases along with the "as-of" etcd-index that can be used as the starting
 // point for etcd watch.
 func (esr *etcdSubnetRegistry) getSubnets(ctx context.Context) ([]lease.Lease, int64, error) {
+	leases, index, _, err := esr.listSubnets(ctx)
+	return leases, index, err
+}
+
+// listSubnets is like getSubnets but also reports whether every subnet node
+// could be read; skipped nodes make the returned set incomplete.
+func (esr *etcdSubnetRegistry) listSubnets(ctx context.Context) ([]lease.Lease, int64, bool, error) {
 	key := path.Join(esr.etcdCfg.Prefix, "subnets")
 	resp, err := esr.kv().Get(ctx, key, etcd.WithPrefix())
 	if err != nil {
 		if err == rpctypes.ErrGRPCKeyNotFound {
 			// key not found: treat it as empty set
-			return []lease.Lease{}, 0, nil
+			return []lease.Lease{}, 0, true, nil
 		}
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
 	leases := []lease.Lease{}
+	complete := true
 	for _, kv := range resp.Kvs {
 		ttlresp, err := esr.cli.TimeToLive(ctx, etcd.LeaseID(kv.Lease))
 		if err != nil {
 			log.Warningf("Could not read ttl: %v", err)
+			complete = false
 			continue
 		}
 		l, err := kvToIPLease(kv, ttlresp.TTL)
 		if err != nil {
 			log.Warningf("Ignoring bad subnet node: %v", err)
+			complete = false
 			continue
 		}
 
 		leases = append(leases, *l)
 	}
 
-	return leases, resp.Header.Revision, nil
+	return leases, resp.Header.Revision, complete, nil
 }
 
 func (esr *etcdSubnetRegistry) getSubnet(ctx context.Context, sn ip.IP4Net, sn6 ip.IP6Net) (*lease.Lease, int64, error) {
@@ -615,12 +625,13 @@ func (esr *etcdSubnetRegistry) resyncWatchSubnet(ctx context.Context, sn ip.IP4N
 func (esr *etcdSubnetRegistry) leasesWatchReset(ctx context.Context) (lease.LeaseWatchResult, error) {
 	wr := lease.LeaseWatchResult{}
 
-	leases, index, err := esr.getSubnets(ctx)
+	leases, index, complete, err := esr.listSubnets(ctx)
 	if err != nil {
 		return wr, fmt.Errorf("failed to retrieve subnet leases: %v", err)
 	}
 
 	wr.Cursor = watchCursor{index}
 	wr.Snapshot = leases
+	wr.Incomplete = !complete
 	return wr, nil
 }
