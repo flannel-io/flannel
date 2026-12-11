@@ -60,8 +60,12 @@ func (n *RouteNetwork) Run(ctx context.Context) {
 	log.Info("Watching for new subnet leases")
 	evts := make(chan []lease.Event)
 	wg.Add(1)
+	// Set before the first batch is sent on evts.
+	var initialComplete bool
 	go func() {
-		subnet.WatchLeases(ctx, n.SM, n.SubnetLease, evts)
+		subnet.WatchLeasesWithInitialStatus(ctx, n.SM, n.SubnetLease, evts, func(complete bool) {
+			initialComplete = complete
+		})
 		wg.Done()
 	}()
 
@@ -83,8 +87,11 @@ func (n *RouteNetwork) Run(ctx context.Context) {
 		}
 		n.handleSubnetEvents(evtBatch)
 		if initial {
-			// The first batch is the complete set of remote leases.
-			n.deleteStaleRoutes(evtBatch)
+			if initialComplete {
+				n.deleteStaleRoutes(evtBatch)
+			} else {
+				log.Warning("Initial set of leases is incomplete, not removing stale routes")
+			}
 			initial = false
 		}
 	}

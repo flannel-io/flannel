@@ -155,8 +155,8 @@ var _ = Describe("flannel resilience", Ordered, func() {
 		const outsideCIDR = "198.51.100.0/24"
 
 		By("planting a stale route and two routes that must be kept on " + kindWorker)
-		addNodeRoute(kindWorker, staleCIDR, "via", subnetIP(staleCIDR), "dev", "flannel.1", "onlink")
-		addNodeRoute(kindWorker, outsideCIDR, "via", subnetIP(outsideCIDR), "dev", "flannel.1", "onlink")
+		addNodeRoute(kindWorker, staleCIDR, "via", dummyGateway, "dev", "flannel.1", "onlink")
+		addNodeRoute(kindWorker, outsideCIDR, "via", dummyGateway, "dev", "flannel.1", "onlink")
 		addNodeRoute(kindWorker, onLinkCIDR, "dev", "flannel.1")
 
 		restartFlannelAndWait(ctx)
@@ -187,7 +187,7 @@ var _ = Describe("flannel resilience", Ordered, func() {
 		// A higher metric than the cni0 route keeps local pods reachable
 		// until flanneld removes the stale route.
 		By("planting a stale route to the local pod subnet via flannel.1")
-		addNodeRoute(kindWorker, ownCIDR, "via", subnetIP(ownCIDR), "dev", "flannel.1", "onlink", "metric", "10")
+		addNodeRoute(kindWorker, ownCIDR, "via", dummyGateway, "dev", "flannel.1", "onlink", "metric", "10")
 
 		restartFlannelAndWait(ctx)
 
@@ -240,12 +240,9 @@ func nodeRoutes(node, cidr string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// subnetIP returns the network address of cidr.
-func subnetIP(cidr string) string {
-	_, n, err := net.ParseCIDR(cidr)
-	Expect(err).NotTo(HaveOccurred())
-	return n.IP.String()
-}
+// dummyGateway is the gateway of the planted routes. It must not be a local
+// address (e.g. the flannel.1 or cni0 address), which onlink routes reject.
+const dummyGateway = "203.0.113.1"
 
 // unusedSubnets returns count /24 subnets of the IPv4 network that are not in used,
 // starting from the end of the network to stay clear of allocated node subnets.

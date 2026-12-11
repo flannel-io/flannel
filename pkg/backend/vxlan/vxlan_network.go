@@ -90,8 +90,12 @@ func (nw *network) Run(ctx context.Context) {
 	nw.knownLeases.OwnLease = nw.SubnetLease
 
 	wg.Add(1)
+	// Set before the first batch is sent on leaseEvents.
+	var initialComplete bool
 	go func() {
-		subnet.WatchLeases(ctx, nw.subnetMgr, nw.SubnetLease, leaseEvents)
+		subnet.WatchLeasesWithInitialStatus(ctx, nw.subnetMgr, nw.SubnetLease, leaseEvents, func(complete bool) {
+			initialComplete = complete
+		})
 		log.V(1).Info("WatchLeases exited")
 		wg.Done()
 	}()
@@ -116,8 +120,11 @@ func (nw *network) Run(ctx context.Context) {
 			nw.knownLeases.Update(evtBatch)
 			nw.handleSubnetEvents(evtBatch)
 			if initial {
-				// The first batch is the complete set of remote leases.
-				nw.deleteStaleRoutes()
+				if initialComplete {
+					nw.deleteStaleRoutes()
+				} else {
+					log.Warning("Initial set of leases is incomplete, not removing stale routes")
+				}
 				initial = false
 			}
 
