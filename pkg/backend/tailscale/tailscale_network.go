@@ -97,7 +97,7 @@ func (n *network) readvertise(ctx context.Context) {
 		log.Errorf("tailscale: cannot read advertised routes: %v", err)
 		return
 	}
-	if err := validateNoExitNode(current); err != nil {
+	if err := validatePrefs(current, n.config); err != nil {
 		log.Errorf("tailscale: %v; skipping route reconciliation", err)
 		return
 	}
@@ -128,7 +128,9 @@ func (n *network) withdrawRoutes() {
 	}
 
 	remaining := mergeAdvertisedRoutes(current.AdvertiseRoutes, n.config, nil)
-	if err := n.client.SetPrefs(ctx, remaining, n.acceptRoutes); err != nil {
+	// Only touch the advertisement: SNAT and route acceptance may now be
+	// managed by someone else (for example an exit node enabled after startup).
+	if err := n.client.SetAdvertisedRoutes(ctx, remaining); err != nil {
 		log.Errorf("tailscale: failed to withdraw flannel routes: %v", err)
 		return
 	}

@@ -173,6 +173,17 @@ Prerequisites:
   `--advertise-exit-node`). The backend disables subnet-route SNAT to preserve
   pod source IPs, which would break exit-node clients, so co-hosting an exit
   node is rejected at startup.
+* Stateful filtering must not be enabled (`--stateful-filtering=true`). With it
+  on, Tailscale drops new connections forwarded out of the tailnet interface,
+  which blocks cross-node pod connections. Tailscale's default is off. If it was
+  enabled, run `tailscale set --stateful-filtering=false`.
+* The node must not already advertise non-Flannel subnet routes while SNAT is
+  still enabled. Disabling subnet-route SNAT applies to every advertised subnet,
+  so those subnets would lose connectivity if their hosts have no return route
+  to the tailnet. Disable SNAT yourself first (`tailscale set
+  --snat-subnet-routes=false`) if you accept that. On shutdown, flannel only
+  withdraws its own routes and leaves SNAT and route-acceptance preferences as
+  they are.
 * IP forwarding enabled on the node:
   `net.ipv4.ip_forward=1` and `net.ipv6.conf.all.forwarding=1`.
 * The flannel `Network` (and `IPv6Network`) must not overlap the tailnet

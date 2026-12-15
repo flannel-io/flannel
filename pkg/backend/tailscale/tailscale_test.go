@@ -220,14 +220,40 @@ func TestRouteSetDiff(t *testing.T) {
 	}
 }
 
-func TestValidateNoExitNode(t *testing.T) {
-	if err := validateNoExitNode(&prefs{AdvertiseRoutes: []string{"10.244.1.0/24"}}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	for _, route := range []string{"0.0.0.0/0", "::/0"} {
-		if err := validateNoExitNode(&prefs{AdvertiseRoutes: []string{"10.244.1.0/24", route}}); err == nil {
-			t.Fatalf("expected error for exit-node route %q", route)
+func TestValidatePrefs(t *testing.T) {
+	cfg := &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")}
+
+	parse := func(t *testing.T, raw string) *prefs {
+		t.Helper()
+		var p prefs
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatalf("unmarshal prefs: %v", err)
 		}
+		return &p
+	}
+
+	tests := []struct {
+		name    string
+		prefs   string
+		wantErr bool
+	}{
+		{"fresh node", `{"AdvertiseRoutes":null,"NoSNAT":false,"NoStatefulFiltering":"true"}`, false},
+		{"unset stateful filtering", `{"AdvertiseRoutes":null,"NoSNAT":false,"NoStatefulFiltering":"unset"}`, false},
+		{"stateful filtering omitted", `{"AdvertiseRoutes":["10.244.1.0/24"],"NoSNAT":true}`, false},
+		{"previous flannel run", `{"AdvertiseRoutes":["10.244.1.0/24"],"NoSNAT":true,"NoStatefulFiltering":true}`, false},
+		{"foreign routes with SNAT already disabled", `{"AdvertiseRoutes":["192.168.0.0/24"],"NoSNAT":true,"NoStatefulFiltering":true}`, false},
+		{"exit node", `{"AdvertiseRoutes":["0.0.0.0/0","::/0"],"NoSNAT":true,"NoStatefulFiltering":true}`, true},
+		{"stateful filtering enabled", `{"AdvertiseRoutes":null,"NoSNAT":false,"NoStatefulFiltering":false}`, true},
+		{"stateful filtering enabled (string)", `{"AdvertiseRoutes":null,"NoSNAT":false,"NoStatefulFiltering":"false"}`, true},
+		{"foreign routes with SNAT enabled", `{"AdvertiseRoutes":["192.168.0.0/24"],"NoSNAT":false,"NoStatefulFiltering":true}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validatePrefs(parse(t, tt.prefs), cfg)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validatePrefs() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -286,11 +312,13 @@ func TestMergeAdvertisedRoutes(t *testing.T) {
 }
 
 type fakeClient struct {
-	routes     []string
-	lastRoutes []string
-	lastAccept bool
-	setCalls   int
-	err        error
+	routes      []string
+	noSNAT      bool
+	lastRoutes  []string
+	lastAccept  bool
+	setCalls    int
+	adOnlyCalls int
+	err         error
 }
 
 func (f *fakeClient) Status(ctx context.Context) (*status, error) {
@@ -298,7 +326,13 @@ func (f *fakeClient) Status(ctx context.Context) (*status, error) {
 }
 
 func (f *fakeClient) Prefs(ctx context.Context) (*prefs, error) {
-	return &prefs{AdvertiseRoutes: f.routes}, nil
+	return &prefs{AdvertiseRoutes: f.routes, NoSNAT: f.noSNAT}, nil
+}
+
+func (f *fakeClient) SetAdvertisedRoutes(ctx context.Context, advertiseRoutes []string) error {
+	f.lastRoutes = advertiseRoutes
+	f.adOnlyCalls++
+	return f.err
 }
 
 func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error {
@@ -309,7 +343,7 @@ func (f *fakeClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acc
 }
 
 func TestReadvertise(t *testing.T) {
-	fc := &fakeClient{routes: []string{"10.244.7.0/24", "192.168.0.0/24"}}
+	fc := &fakeClient{routes: []string{"10.244.7.0/24", "192.168.0.0/24"}, noSNAT: true}
 	n := &network{
 		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
 		client:          fc,
@@ -347,8 +381,25 @@ func TestReadvertiseSkipsExitNode(t *testing.T) {
 	}
 }
 
+func TestReadvertiseSkipsForeignRoutesWithSNAT(t *testing.T) {
+	fc := &fakeClient{routes: []string{"192.168.0.0/24"}, noSNAT: false}
+	n := &network{
+		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
+		client:          fc,
+		advertiseRoutes: true,
+		acceptRoutes:    true,
+		config:          &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")},
+	}
+
+	n.readvertise(context.Background())
+
+	if fc.setCalls != 0 {
+		t.Fatalf("SetPrefs called %d times, want 0 when it would disable SNAT for foreign routes", fc.setCalls)
+	}
+}
+
 func TestWithdrawRoutes(t *testing.T) {
-	fc := &fakeClient{routes: []string{"10.244.1.0/24", "192.168.0.0/24"}}
+	fc := &fakeClient{routes: []string{"10.244.1.0/24", "192.168.0.0/24"}, noSNAT: true}
 	n := &network{
 		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
 		client:          fc,
@@ -362,10 +413,36 @@ func TestWithdrawRoutes(t *testing.T) {
 	n.withdrawRoutes()
 	n.readvertise(context.Background())
 
-	if fc.setCalls != 1 {
-		t.Fatalf("SetPrefs called %d times, want 1", fc.setCalls)
+	// Withdrawal must only change the advertisement, never SNAT or accept-routes.
+	if fc.setCalls != 0 {
+		t.Fatalf("SetPrefs called %d times during withdrawal, want 0", fc.setCalls)
+	}
+	if fc.adOnlyCalls != 1 {
+		t.Fatalf("SetAdvertisedRoutes called %d times, want 1", fc.adOnlyCalls)
 	}
 	if !reflect.DeepEqual(fc.lastRoutes, []string{"192.168.0.0/24"}) {
 		t.Fatalf("remaining routes = %v, want [192.168.0.0/24]", fc.lastRoutes)
+	}
+}
+
+func TestWithdrawRoutesWithExitNode(t *testing.T) {
+	// An exit node enabled after startup must keep its default routes, and
+	// withdrawal must not re-apply SNAT/route preferences.
+	fc := &fakeClient{routes: []string{"10.244.1.0/24", "0.0.0.0/0", "::/0"}}
+	n := &network{
+		lease:           &lease.Lease{Subnet: mustIP4Net(t, "10.244.1.0/24")},
+		client:          fc,
+		advertiseRoutes: true,
+		acceptRoutes:    true,
+		config:          &subnet.Config{EnableIPv4: true, Network: mustIP4Net(t, "10.244.0.0/16")},
+	}
+
+	n.withdrawRoutes()
+
+	if fc.setCalls != 0 || fc.adOnlyCalls != 1 {
+		t.Fatalf("setCalls=%d adOnlyCalls=%d, want 0 and 1", fc.setCalls, fc.adOnlyCalls)
+	}
+	if !reflect.DeepEqual(fc.lastRoutes, []string{"0.0.0.0/0", "::/0"}) {
+		t.Fatalf("remaining routes = %v, want the default routes preserved", fc.lastRoutes)
 	}
 }

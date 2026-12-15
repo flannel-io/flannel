@@ -24,6 +24,8 @@ import (
 	"net/netip"
 	"os/exec"
 	"strings"
+
+	"github.com/flannel-io/flannel/pkg/subnet"
 )
 
 // status mirrors the subset of `tailscale status --json` that this backend uses.
@@ -44,6 +46,27 @@ type peerStatus struct {
 // routes 0.0.0.0/0 and ::/0 inside AdvertiseRoutes.
 type prefs struct {
 	AdvertiseRoutes []string `json:"AdvertiseRoutes"`
+	// NoSNAT is true when source NAT of subnet-route traffic is disabled.
+	NoSNAT bool `json:"NoSNAT"`
+	// NoStatefulFiltering is a tri-state (opt.Bool upstream): true, false or
+	// unset. It is kept raw because it is encoded as a bare boolean when set and
+	// as the string "unset" otherwise.
+	NoStatefulFiltering json.RawMessage `json:"NoStatefulFiltering"`
+}
+
+// statefulFilteringEnabled reports whether stateful filtering has been
+// explicitly enabled (--stateful-filtering=true). Tailscale defaults to no
+// stateful filtering, so an unset value is not enabled.
+func (p *prefs) statefulFilteringEnabled() bool {
+	if p == nil {
+		return false
+	}
+	switch strings.Trim(strings.TrimSpace(string(p.NoStatefulFiltering)), `"`) {
+	case "false":
+		return true
+	default:
+		return false
+	}
 }
 
 // advertisesExitNode reports whether the node advertises itself as a Tailscale
@@ -75,6 +98,9 @@ type client interface {
 	// routes it does not own and detect co-hosted exit nodes.
 	Prefs(ctx context.Context) (*prefs, error)
 	SetPrefs(ctx context.Context, advertiseRoutes []string, acceptRoutes bool) error
+	// SetAdvertisedRoutes changes only the advertised routes and leaves every
+	// other preference untouched. It is used to withdraw Flannel's routes.
+	SetAdvertisedRoutes(ctx context.Context, advertiseRoutes []string) error
 }
 
 type cliClient struct {
@@ -129,7 +155,20 @@ func (c *cliClient) SetPrefs(ctx context.Context, advertiseRoutes []string, acce
 	if err := c.run(ctx, setPrefsArgs(advertiseRoutes, acceptRoutes)); err != nil {
 		return err
 	}
+	return c.verifyAdvertisedRoutes(ctx, advertiseRoutes)
+}
 
+// SetAdvertisedRoutes replaces the advertised routes without touching SNAT or
+// route-acceptance preferences, so it is safe to use on a node whose other
+// preferences (for example an exit node) are managed by someone else.
+func (c *cliClient) SetAdvertisedRoutes(ctx context.Context, advertiseRoutes []string) error {
+	if err := c.run(ctx, []string{"set", "--advertise-routes=" + strings.Join(advertiseRoutes, ",")}); err != nil {
+		return err
+	}
+	return c.verifyAdvertisedRoutes(ctx, advertiseRoutes)
+}
+
+func (c *cliClient) verifyAdvertisedRoutes(ctx context.Context, advertiseRoutes []string) error {
 	current, err := c.Prefs(ctx)
 	if err != nil {
 		return fmt.Errorf("verifying advertised routes: %w", err)
@@ -167,12 +206,19 @@ func routeSetDiff(want, have []string) (missing, extra []string) {
 	return missing, extra
 }
 
-// validateNoExitNode rejects nodes that advertise a Tailscale exit node:
-// disabling subnet-route SNAT for such a node would break its exit-node
-// clients.
-func validateNoExitNode(p *prefs) error {
+// validatePrefs rejects node configurations that Flannel's route management
+// would break. It runs before Flannel changes any preference.
+func validatePrefs(p *prefs, config *subnet.Config) error {
 	if p.advertisesExitNode() {
 		return fmt.Errorf("this node advertises a Tailscale exit node; refusing to disable subnet-route SNAT (--snat-subnet-routes=false), which would break exit-node clients")
+	}
+	if p.statefulFilteringEnabled() {
+		return fmt.Errorf("tailscale stateful filtering is enabled and drops new pod connections forwarded out of the tailnet interface; run 'tailscale set --stateful-filtering=false' on this node")
+	}
+	// --snat-subnet-routes=false applies to every advertised subnet, not only
+	// pod CIDRs. Subnets Flannel does not own would silently lose SNAT.
+	if foreign := mergeAdvertisedRoutes(p.AdvertiseRoutes, config, nil); !p.NoSNAT && len(foreign) > 0 {
+		return fmt.Errorf("this node already advertises subnet routes %v with SNAT enabled; refusing to disable subnet-route SNAT (--snat-subnet-routes=false), which would break connectivity to those subnets", foreign)
 	}
 	return nil
 }

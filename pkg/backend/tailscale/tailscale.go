@@ -318,7 +318,7 @@ func (be *TailscaleBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 		if err != nil {
 			return nil, fmt.Errorf("reading current tailscale preferences: %w", err)
 		}
-		if err := validateNoExitNode(current); err != nil {
+		if err := validatePrefs(current, config); err != nil {
 			return nil, err
 		}
 		merged := mergeAdvertisedRoutes(current.AdvertiseRoutes, config, routes)
