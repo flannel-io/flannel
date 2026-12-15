@@ -38,7 +38,7 @@ jobs:
           # runner does not need routable/internet IPv6 connectivity.
           echo '{"ipv6":true,"fixed-cidr-v6":"fd00:dead:beef::/48","ip6tables":true}' \
             | sudo tee /etc/docker/daemon.json
-          sudo modprobe ip6table_nat ip6table_filter
+          sudo modprobe -a ip6table_nat ip6table_filter
           sudo systemctl restart docker
 
       - name: run e2e tests with kind
@@ -78,7 +78,7 @@ jobs:
           # All IPv6 traffic stays inside the kind Docker network.
           echo '{"ipv6":true,"fixed-cidr-v6":"fd00:dead:beef::/48","ip6tables":true}' \
             | sudo tee /etc/docker/daemon.json
-          sudo modprobe ip6table_nat ip6table_filter
+          sudo modprobe -a ip6table_nat ip6table_filter
           sudo systemctl restart docker
 
       - name: run tailscale e2e tests with kind

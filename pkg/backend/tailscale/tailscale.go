@@ -134,6 +134,33 @@ func selfTailnetIPs(st *status) (net.IP, net.IP) {
 	return v4, v6
 }
 
+// leaseAttrs builds the lease attributes for the local tailscale node. The
+// tailnet IPv4 address is always used as the lease identity: the etcd subnet
+// manager finds a node's existing lease by PublicIP alone, so leaving it unset
+// (for example when only IPv6 is enabled for pods) would make distinct nodes
+// share, and overwrite, one lease.
+func leaseAttrs(st *status, config *subnet.Config) (lease.LeaseAttrs, error) {
+	v4, v6 := selfTailnetIPs(st)
+
+	attrs := lease.LeaseAttrs{BackendType: "tailscale"}
+	if v4 == nil {
+		return attrs, fmt.Errorf("the tailscale node has no IPv4 (100.64/10) address, which the tailscale backend needs to identify the node's lease")
+	}
+	attrs.PublicIP = ip.FromIP(v4)
+
+	if config.EnableIPv6 {
+		if v6 == nil {
+			log.Warningf("IPv6 is enabled but the tailscale node has no IPv6 address; continuing without a tailnet IPv6")
+		} else {
+			attrs.PublicIPv6 = ip.FromIP6(v6)
+		}
+	}
+	if data, err := json.Marshal(map[string]string{"Hostname": st.Self.HostName}); err == nil {
+		attrs.BackendData = data
+	}
+	return attrs, nil
+}
+
 // validateNetworks rejects flannel pod networks that overlap the tailnet
 // address space, since that would create ambiguous routing.
 func validateNetworks(config *subnet.Config) error {
@@ -271,24 +298,9 @@ func (be *TailscaleBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 		return nil, err
 	}
 
-	v4, v6 := selfTailnetIPs(st)
-
-	attrs := lease.LeaseAttrs{BackendType: "tailscale"}
-	if config.EnableIPv4 {
-		if v4 == nil {
-			return nil, fmt.Errorf("IPv4 is enabled but the tailscale node has no IPv4 (100.64/10) address")
-		}
-		attrs.PublicIP = ip.FromIP(v4)
-	}
-	if config.EnableIPv6 {
-		if v6 == nil {
-			log.Warningf("IPv6 is enabled but the tailscale node has no IPv6 address; continuing without a tailnet IPv6")
-		} else {
-			attrs.PublicIPv6 = ip.FromIP6(v6)
-		}
-	}
-	if data, err := json.Marshal(map[string]string{"Hostname": st.Self.HostName}); err == nil {
-		attrs.BackendData = data
+	attrs, err := leaseAttrs(st, config)
+	if err != nil {
+		return nil, err
 	}
 
 	l, err := be.sm.AcquireLease(ctx, &attrs)

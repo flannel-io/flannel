@@ -184,6 +184,8 @@ Prerequisites:
   --snat-subnet-routes=false`) if you accept that. On shutdown, flannel only
   withdraws its own routes and leaves SNAT and route-acceptance preferences as
   they are.
+* The node must have a tailnet IPv4 address (`100.64.0.0/10`), even for
+  IPv6-only pod networks: it identifies the node's subnet lease.
 * IP forwarding enabled on the node:
   `net.ipv4.ip_forward=1` and `net.ipv6.conf.all.forwarding=1`.
 * The flannel `Network` (and `IPv6Network`) must not overlap the tailnet

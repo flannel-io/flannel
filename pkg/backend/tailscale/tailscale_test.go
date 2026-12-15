@@ -153,6 +153,36 @@ func TestSelfTailnetIPs(t *testing.T) {
 	}
 }
 
+func TestLeaseAttrs(t *testing.T) {
+	st := &status{Self: &peerStatus{HostName: "n1", TailscaleIPs: []string{"100.101.102.103", "fd7a:115c:a1e0::1"}}}
+
+	for name, cfg := range map[string]*subnet.Config{
+		"ipv4":       {EnableIPv4: true},
+		"dual":       {EnableIPv4: true, EnableIPv6: true},
+		"ipv6 only":  {EnableIPv6: true},
+		"neither on": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			attrs, err := leaseAttrs(st, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The lease identity must not depend on the pod IP-family flags.
+			if got := attrs.PublicIP.String(); got != "100.101.102.103" {
+				t.Fatalf("PublicIP = %s, want 100.101.102.103", got)
+			}
+			if cfg.EnableIPv6 != (attrs.PublicIPv6 != nil) {
+				t.Fatalf("PublicIPv6 = %v with EnableIPv6=%t", attrs.PublicIPv6, cfg.EnableIPv6)
+			}
+		})
+	}
+
+	noV4 := &status{Self: &peerStatus{TailscaleIPs: []string{"fd7a:115c:a1e0::1"}}}
+	if _, err := leaseAttrs(noV4, &subnet.Config{EnableIPv6: true}); err == nil {
+		t.Fatal("expected error when the node has no tailnet IPv4 address")
+	}
+}
+
 func TestValidateStatus(t *testing.T) {
 	if err := validateStatus(&status{BackendState: "Running", TUN: true, Self: &peerStatus{Online: true}}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
