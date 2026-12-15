@@ -170,13 +170,9 @@ var _ = Describe("flannel tailscale backend", func() {
 		return
 	}
 
+	// Runs in whichever family the suite was started with: IPv4-only by
+	// default, or dual-stack when IP_FAMILY=dual.
 	Context("tailscale", Ordered, func() {
-		BeforeAll(func() {
-			if enableIPv6 {
-				Skip("tailscale e2e runs on the IPv4-only matrix")
-			}
-		})
-
 		AfterEach(func(ctx SpecContext) {
 			if CurrentSpecReport().Failed() {
 				sharedCluster.dumpDebugInfo(ctx)
@@ -184,8 +180,12 @@ var _ = Describe("flannel tailscale backend", func() {
 		})
 
 		It("provides pod-to-pod connectivity over the tailnet", func(ctx SpecContext) {
-			prepareTest(ctx, sharedCluster, "tailscale", "", false, false)
+			prepareTest(ctx, sharedCluster, "tailscale", "", false, enableIPv6)
 			pings(ctx, sharedCluster)
+			if enableIPv6 {
+				By("verifying IPv6 pod-to-pod connectivity over the tailnet")
+				pingsV6(ctx, sharedCluster)
+			}
 			By("verifying source IP preservation across the tailnet")
 			Expect(sharedCluster.verifyTailscaleSourceIP(ctx)).To(Succeed())
 			// Tailscale installs its own FORWARD chains, so assert flannel's

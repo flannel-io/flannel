@@ -1,3 +1,12 @@
+# Flannel manifest for the tailscale backend.
+#
+# This manifest references the project image ghcr.io/flannel-io/flannel:v0.29.0,
+# the first planned release that includes the tailscale backend. It cannot be
+# applied before that release is published. Until then, build the image from
+# reviewed source (`make dist/flanneld-<tag>-<arch>.docker`), push it to a
+# registry you control and replace the image tags below. Do not run images of
+# unknown provenance: the kube-flannel container uses host networking, NET_ADMIN
+# and the host's tailscaled socket.
 ---
 kind: Namespace
 apiVersion: v1
@@ -147,7 +156,7 @@ spec:
         - name: cni-plugin
           mountPath: /opt/cni/bin
       - name: install-cni
-        image: ghcr.io/flannel-io/flannel:v0.28.11
+        image: ghcr.io/flannel-io/flannel:v0.29.0
         command:
         - /opt/bin/install-conf
         args:
@@ -160,7 +169,7 @@ spec:
           mountPath: /etc/kube-flannel/
       containers:
       - name: kube-flannel
-        image: thomasferrandiz/flannel:v0.28.11-ts0
+        image: ghcr.io/flannel-io/flannel:v0.29.0
         command:
         - /opt/bin/flanneld
         args:

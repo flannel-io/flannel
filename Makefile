@@ -138,13 +138,14 @@ kind-e2e-test: dist/flanneld-$(TAG)-$(ARCH).docker
 		go test -tags e2e -timeout 60m -v ./...
 
 # Runs only the tailscale backend specs against a local Headscale server.
+# Set IP_FAMILY=dual to run the dual-stack spec (requires Docker IPv6).
 # Requires Docker (to run Headscale and load images) and network access to pull
 # the Headscale and Tailscale images on first use.
 kind-e2e-test-tailscale: dist/flanneld-$(TAG)-$(ARCH).docker
 	@echo "Building iperf3 image for $(ARCH)..."
 	$(MAKE) -C images/iperf3 ARCH=$(ARCH) || { echo "ERROR: Failed to build iperf3 image for $(ARCH)"; exit 1; }
 	@echo "Running tailscale (Headscale-backed) kind e2e tests..."
-	cd e2e && E2E_TAILSCALE=1 FLANNEL_IMAGE=$(REGISTRY):$(TAG)-$(ARCH) ARCH=$(ARCH) TAG=$(TAG) IP_FAMILY=ipv4 \
+	cd e2e && E2E_TAILSCALE=1 FLANNEL_IMAGE=$(REGISTRY):$(TAG)-$(ARCH) ARCH=$(ARCH) TAG=$(TAG) IP_FAMILY=$(or $(IP_FAMILY),ipv4) \
 		go test -tags e2e -timeout 60m -v ./...
 
 cover:
