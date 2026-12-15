@@ -205,8 +205,12 @@ instead of iptables.
 | N2 | `tailscaled` stopped / not logged in | flannel errors on `BackendState`/offline |
 | N3 | Tailscale CLI/socket missing on a node | flannel errors: "tailscale CLI not found" / socket error |
 | N4 | Route advertised but not approved | remote peers cannot reach the pod CIDR until approved |
-| N5 | Operator had advertised other routes, then flannel starts | flannel's `tailscale set --advertise-routes` replaces them (expected limitation) |
+| N5 | Operator had advertised other (non-flannel) routes with SNAT already disabled (`--snat-subnet-routes=false`), then flannel starts | those routes are preserved alongside the flannel `/24`; on shutdown only flannel's route is withdrawn |
 | N6 | `net.ipv4.ip_forward=0` | cross-node pod traffic fails (node is not a working subnet router) |
+| N7 | Node advertises an exit node (`--advertise-exit-node`) | flannel refuses to start; a later exit node makes the periodic resync skip with an error; shutdown still keeps the default routes and does not touch SNAT |
+| N8 | Stateful filtering enabled (`--stateful-filtering=true`) | flannel refuses to start with a hint to run `tailscale set --stateful-filtering=false` |
+| N9 | Operator advertised other routes with SNAT still enabled, then flannel starts | flannel refuses to start rather than disabling SNAT for those subnets |
+| N10 | Node has no tailnet IPv4 address | flannel fails: the tailnet IPv4 address is required to identify the lease |
 
 ---
 
@@ -244,8 +248,11 @@ instead of iptables.
 
 * The backend requires operator-managed `tailscaled` and route approval; it
   never joins the tailnet or handles auth keys itself.
-* The backend **owns** `tailscale set --advertise-routes` and replaces any other
-  advertised routes on that node.
+* The backend manages only the flannel pod CIDR in `--advertise-routes`: other
+  advertised routes are preserved. It disables subnet-route SNAT
+  (`--snat-subnet-routes=false`), which applies to every advertised subnet, so
+  it refuses to start when other subnets are advertised with SNAT enabled, when
+  the node is an exit node, or when stateful filtering is enabled.
 * Pod MTU is capped by `tailscale0` (typically ~1280); large-packet workloads may
   need tuning.
 * Advertisement is re-asserted every 5 minutes; approval may be needed again

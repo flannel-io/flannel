@@ -63,6 +63,9 @@ flannel:
   #
   # Tailscale Configs:
   #
+  # The tailscale backend is only available in flannel releases after v0.28.11:
+  # set image.tag above to a release that includes it (the default tag does not).
+  #
   # The node must already run tailscaled in kernel TUN mode, be joined to the
   # tailnet, and have its pod CIDR route approved. The chart only mounts the
   # node's tailscale CLI and socket into the flannel pod; it does not install or
