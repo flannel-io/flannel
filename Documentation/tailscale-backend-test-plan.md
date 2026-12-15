@@ -153,7 +153,8 @@ kubectl get node <n> -o jsonpath='{.metadata.annotations.flannel\.alpha\.coreos\
 
 # routes advertised/approved, and installed by Tailscale
 headscale nodes list-routes          # approve each node's /24 (or autoApprovers)
-ip route | grep 10.244               # peer pod CIDRs via tailscale0
+ip route show table 52 | grep 10.244 # peer pod CIDRs via tailscale0 (Tailscale uses table 52, not main)
+ip rule | grep 52                    # Tailscale's policy rule that selects table 52
 tailscale status                     # peers Online
 
 # flannel traffic rules
@@ -217,7 +218,7 @@ instead of iptables.
 ## H. Evidence to collect
 
 * flannel pod logs on every node (`kubectl -n kube-flannel logs ds/kube-flannel-ds`)
-* `tailscale status --json`, `ip route`, `ip -d link show tailscale0`
+* `tailscale status --json`, `ip route` and `ip route show table 52`, `ip rule`, `ip -d link show tailscale0`
 * `/run/flannel/subnet.env`
 * node annotations (`backend-type`, `backend-data`, `public-ip`)
 * `iptables-save` (or `nft list ruleset`)
