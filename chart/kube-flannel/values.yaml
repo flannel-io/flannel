@@ -79,6 +79,12 @@ flannel:
     # /var/run/tailscale in the container, which is the CLI's default socket
     # path.
     socketDir: "/var/run/tailscale"
+    # SELinux type of the flannel container. On SELinux-enforcing nodes (RHEL,
+    # RKE2 with SELinux, ...) the default container_t domain cannot connect to
+    # the host's tailscaled socket ("permission denied"), so spc_t is used. It is
+    # ignored on nodes without SELinux. Set to "" to leave the container's
+    # SELinux options unset.
+    seLinuxType: "spc_t"
     # Advertise this node's pod CIDR as a tailnet subnet route.
     advertiseRoutes: true
     # Accept subnet routes advertised by other tailnet nodes.

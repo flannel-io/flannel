@@ -99,7 +99,7 @@ data:
     }
   net-conf.json: |
     {
-      "Network": "10.42.0.0/16",
+      "Network": "10.244.0.0/16",
       "EnableNFTables": false,
       "Backend": {
         "Type": "tailscale",
@@ -200,6 +200,12 @@ spec:
           privileged: false
           capabilities:
             add: ["NET_ADMIN", "NET_RAW"]
+          # Needed on SELinux-enforcing hosts (RHEL, RKE2 with RKE2_SELINUX, ...):
+          # the default container_t domain cannot connect() to the host's
+          # tailscaled socket and fails with "permission denied". Remove on
+          # hosts without SELinux.
+          seLinuxOptions:
+            type: spc_t
         env:
         - name: POD_NAME
           valueFrom:

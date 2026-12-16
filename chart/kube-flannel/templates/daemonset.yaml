@@ -96,6 +96,10 @@ spec:
           privileged: false
           capabilities:
             add: ["NET_ADMIN", "NET_RAW"]
+          {{- if and (eq .Values.flannel.backend "tailscale") .Values.flannel.tailscale.seLinuxType }}
+          seLinuxOptions:
+            type: {{ .Values.flannel.tailscale.seLinuxType | quote }}
+          {{- end }}
         env:
         - name: POD_NAME
           valueFrom:

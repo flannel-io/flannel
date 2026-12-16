@@ -183,6 +183,27 @@ tests:
             name: tailscale-run
           any: true
 
+  - it: should not set seLinuxOptions by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.seLinuxOptions
+
+  - it: should set seLinuxOptions when backend is tailscale
+    set:
+      flannel.backend: tailscale
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seLinuxOptions.type
+          value: spc_t
+
+  - it: should allow disabling seLinuxOptions for tailscale
+    set:
+      flannel.backend: tailscale
+      flannel.tailscale.seLinuxType: ""
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.seLinuxOptions
+
   - it: should mount the tailscale CLI and socket when backend is tailscale
     set:
       flannel.backend: tailscale
