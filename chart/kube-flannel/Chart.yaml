@@ -1,9 +1,9 @@
 apiVersion: v1
-appVersion: v0.28.11
+appVersion: v0.29.0
 description: Install Flannel Network Plugin.
 keywords:
 - Flannel
 name: flannel
 sources:
 - https://github.com/flannel-io/flannel
-version: v0.28.11
+version: v0.29.0

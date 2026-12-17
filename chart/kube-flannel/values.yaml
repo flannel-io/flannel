@@ -12,7 +12,7 @@ flannel:
   # kube-flannel image
   image:
     repository: ghcr.io/flannel-io/flannel
-    tag: v0.28.11
+    tag: v0.29.0
   flannel_cni:
     image:
       repository: ghcr.io/flannel-io/flannel-cni-plugin
