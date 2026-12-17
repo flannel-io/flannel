@@ -2,7 +2,7 @@
 
 Flannel may be paired with several different backends. Once set, the backend should not be changed at runtime.
 
-VXLAN is the recommended choice. host-gw is recommended for more experienced users who want the performance improvement and whose infrastructure support it (typically it can't be used in cloud environments). UDP is suggested for debugging only or for very old kernels that don't support VXLAN.
+VXLAN is the recommended choice. host-gw is recommended for more experienced users who want the performance improvement and whose infrastructure support it (typically it can't be used in cloud environments). UDP is suggested for debugging only or for very old kernels that don't support VXLAN. The UDP backend is deprecated starting with flannel v0.29.0.
 
 In case `firewalld` is enabled on the node the port used by the backend needs to be enabled with `firewall-cmd`:
 ```
@@ -87,6 +87,8 @@ The static names of the interfaces are `flannel-wg` and `flannel-wg-v6`. WireGua
 Users of kernels < 5.6 need to [install](https://www.wireguard.com/install/) an additional Wireguard package.
 
 ### UDP
+
+> **Deprecated:** the UDP backend is deprecated starting with flannel v0.29.0 and will be removed in a future release. Migrate to `vxlan`, or to `wireguard` or `ipsec` if the traffic between nodes must be authenticated and encrypted.
 
 Use UDP only for debugging if your network and kernel prevent you from using VXLAN or host-gw.
 

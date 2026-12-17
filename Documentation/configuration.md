@@ -42,7 +42,7 @@ The value of the config is a JSON dictionary with the following keys:
 
 * `Backend` (dictionary): Type of backend to use and specific configurations for that backend.
    The list of available backends and the keys that can be put into the this dictionary are listed in [Backends](backends.md).
-   Defaults to `vxlan` backend when `Backend` is omitted. Note that flannel releases prior to this change defaulted to the `udp` backend;
+   Defaults to `vxlan` backend when `Backend` is omitted. Note that flannel releases prior to v0.29.0 defaulted to the `udp` backend, which is deprecated starting with v0.29.0;
    if you upgrade a cluster whose configuration does not set `Backend`, set `"Backend": {"Type": "udp"}` explicitly to keep the
    previous behavior, or migrate all nodes to `vxlan` at once, since the backend must not differ between nodes.
 
