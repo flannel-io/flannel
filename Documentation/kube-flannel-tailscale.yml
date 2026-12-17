@@ -227,7 +227,7 @@ spec:
         - name: xtables-lock
           mountPath: /run/xtables.lock
         - { name: tailscale-run, mountPath: /var/run/tailscale }
-        - { name: tailscale-bin, mountPath: /usr/bin/tailscale }
+        - { name: tailscale-bin, mountPath: /usr/bin/tailscale, readOnly: true }
       volumes:
       - name: run
         hostPath:

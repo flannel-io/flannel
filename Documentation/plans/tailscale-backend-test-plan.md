@@ -119,7 +119,7 @@ Add the matching mounts to the **`kube-flannel`** container:
 ```yaml
           volumeMounts:
             - { name: tailscale-run, mountPath: /var/run/tailscale }
-            - { name: tailscale-bin, mountPath: /usr/bin/tailscale }
+            - { name: tailscale-bin, mountPath: /usr/bin/tailscale, readOnly: true }
 ```
 
 If Tailscale is installed elsewhere (e.g. `/usr/local/bin/tailscale`), use that
