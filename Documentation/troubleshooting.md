@@ -128,7 +128,11 @@ When using `udp` backend, flannel uses UDP port 8285 for sending encapsulated pa
 
 When using `vxlan` backend, kernel uses UDP port 8472 for sending encapsulated packets.
 
-Make sure that your firewall rules allow this traffic for all hosts participating in the overlay network.
+When using `ipip` backend, IP protocol 4 (IP-in-IP) is used for encapsulated packets.
+
+Make sure that your firewall rules allow this traffic for all hosts participating in the overlay network, and only for those hosts.
+These backends do not authenticate their traffic, so the ports must not be reachable from untrusted networks.
+When IPv6 is enabled, the same rules are needed for IPv6 traffic (for example with `ip6tables`). See [Security considerations](backends.md#security-considerations).
 
 Make sure that your firewall rules allow traffic from pod network cidr visit your kubernetes master node.
 

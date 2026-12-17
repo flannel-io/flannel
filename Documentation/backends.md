@@ -11,6 +11,25 @@ firewall-cmd --permanent --zone=public --add-port=[port]/udp
 
 For more information on configuration options for Tencent see [TencentCloud VPC Backend for Flannel][tencentcloud-vpc]
 
+## Security considerations
+
+Flannel assumes that the underlay network connecting the nodes is **trusted**. The `vxlan`, `host-gw`, `udp` and `ipip` backends do not authenticate or encrypt traffic between nodes:
+any host that can send packets to a node's backend port can inject packets into the overlay network, including packets with spoofed pod source addresses.
+
+If you use one of these backends, restrict the backend traffic so that only other flannel nodes can reach it, using host firewall rules (iptables/nftables, `firewalld`) or cloud security groups:
+
+| Backend   | IPv4 underlay                    | IPv6 underlay                    |
+|-----------|----------------------------------|----------------------------------|
+| `vxlan`   | UDP 8472 (or the configured `Port`) | UDP 8472 (or the configured `Port`) |
+| `udp`     | UDP 8285 (or the configured `Port`) | not supported                    |
+| `ipip`    | IP protocol 4 (IP-in-IP)         | not supported                    |
+| `host-gw` | no encapsulation; nodes must share a trusted layer 2 segment | same as IPv4 |
+
+When IPv6 is enabled (dual-stack or IPv6-only), apply the same restrictions to IPv6 traffic, allowing only the nodes' IPv6 addresses.
+Rules configured only with `iptables` do not cover IPv6: use `ip6tables` or an nftables `inet` table as well.
+
+If the underlay network is not trusted (for example traffic crosses the public internet or a network shared with other tenants), use the `wireguard` or `ipsec` backend, which authenticate and encrypt traffic between nodes.
+
 ## Recommended backends
 
 ### VXLAN
