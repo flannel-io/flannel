@@ -20,7 +20,7 @@ If you use one of these backends, restrict the backend traffic so that only othe
 
 | Backend   | IPv4 underlay                    | IPv6 underlay                    |
 |-----------|----------------------------------|----------------------------------|
-| `vxlan`   | UDP 8472 (or the configured `Port`) | UDP 8472 (or the configured `Port`) |
+| `vxlan`   | UDP 8472 on Linux (or the configured `Port`); UDP 4789 on Windows | UDP 8472 (or the configured `Port`); Linux only |
 | `udp`     | UDP 8285 (or the configured `Port`) | not supported                    |
 | `ipip`    | IP protocol 4 (IP-in-IP)         | not supported                    |
 | `host-gw` | no encapsulation; nodes must share a trusted layer 2 segment | same as IPv4 |

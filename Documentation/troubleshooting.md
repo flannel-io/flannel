@@ -124,9 +124,9 @@ There are two flannel specific choices that can have a big impact on performance
 
 
 ## Firewalls
-When using `udp` backend, flannel uses UDP port 8285 for sending encapsulated packets.
+When using `udp` backend, flannel uses UDP port 8285 (or the configured `Port`) for sending encapsulated packets.
 
-When using `vxlan` backend, kernel uses UDP port 8472 for sending encapsulated packets.
+When using `vxlan` backend, kernel uses UDP port 8472 (or the configured `Port`) on Linux, and UDP port 4789 on Windows, for sending encapsulated packets.
 
 When using `ipip` backend, IP protocol 4 (IP-in-IP) is used for encapsulated packets.
 

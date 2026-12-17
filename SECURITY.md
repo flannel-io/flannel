@@ -79,8 +79,9 @@ are advised to:
 - Follow the [principle of least privilege](https://kubernetes.io/docs/concepts/security/rbac-good-practices/) when deploying flannel
 - Keep flannel updated to the latest release
 - Treat the underlay network between nodes as trusted. The `vxlan`, `host-gw`, `udp` and `ipip` backends
-  do not authenticate traffic between nodes, so restrict their backend traffic (UDP 8472 for `vxlan`,
-  UDP 8285 for `udp`, IP protocol 4 for `ipip`) to the nodes' IPv4 and IPv6 addresses only. Use the
+  do not authenticate traffic between nodes, so restrict their backend traffic (UDP 8472 for `vxlan` on
+  Linux, UDP 4789 for `vxlan` on Windows, UDP 8285 for `udp`, or the configured `Port` if set; IP protocol 4
+  for `ipip`) to the nodes' IPv4 and IPv6 addresses only. Use the
   `wireguard` or `ipsec` backend when the underlay network is not trusted. See
   [Security considerations](Documentation/backends.md#security-considerations).
 - Review the [flannel documentation](https://github.com/flannel-io/flannel/blob/master/Documentation/) for secure deployment guidance
