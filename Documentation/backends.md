@@ -86,16 +86,6 @@ The static names of the interfaces are `flannel-wg` and `flannel-wg-v6`. WireGua
 
 Users of kernels < 5.6 need to [install](https://www.wireguard.com/install/) an additional Wireguard package.
 
-### UDP
-
-> **Deprecated:** the UDP backend is deprecated starting with flannel v0.29.0 and will be removed in a future release. Migrate to `vxlan`, or to `wireguard` or `ipsec` if the traffic between nodes must be authenticated and encrypted.
-
-Use UDP only for debugging if your network and kernel prevent you from using VXLAN or host-gw.
-
-Type and options:
-* `Type` (string): `udp`
-* `Port` (number): UDP port to use for sending encapsulated packets. Defaults to 8285.
-
 ## Experimental backends
 
 The following options are experimental and unsupported at this time.
@@ -164,3 +154,15 @@ Troubleshooting
 * `ip xfrm policy` can be used to show the installed policies. Flannel installs three policies for each host it connects to. 
 
 Flannel will not restore policies that are manually deleted (unless flannel is restarted). It will also not delete stale policies on startup. They can be removed by rebooting your host or by removing all ipsec state with `ip xfrm state flush && ip xfrm policy flush` and restarting flannel.
+
+## Deprecated backends
+
+### UDP
+
+> **Deprecated:** the UDP backend is deprecated starting with flannel v0.29.0 and will be removed in a future release. Migrate to `vxlan`, or to `wireguard` or `ipsec` if the traffic between nodes must be authenticated and encrypted.
+
+Use UDP only for debugging if your network and kernel prevent you from using VXLAN or host-gw.
+
+Type and options:
+* `Type` (string): `udp`
+* `Port` (number): UDP port to use for sending encapsulated packets. Defaults to 8285.
