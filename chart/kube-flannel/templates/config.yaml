@@ -68,6 +68,14 @@ data:
         "Port": {{ .Values.flannel.backendPort }},
 {{- end }}
         "Type": {{ .Values.flannel.backend | quote }}
+{{- else if eq .Values.flannel.backend "tailscale" }}
+{{- if .Values.flannel.mtu }}
+        "MTU": {{ .Values.flannel.mtu }},
+{{- end }}
+        "TailscaleBin": {{ .Values.flannel.tailscale.binPath | quote }},
+        "AdvertiseRoutes": {{ .Values.flannel.tailscale.advertiseRoutes }},
+        "AcceptRoutes": {{ .Values.flannel.tailscale.acceptRoutes }},
+        "Type": {{ .Values.flannel.backend | quote }}
 {{- else }}
         "Type": {{ .Values.flannel.backend | quote }}
 {{- end }}

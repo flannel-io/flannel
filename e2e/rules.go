@@ -135,6 +135,33 @@ func (kc *kindCluster) checkIptables(ctx context.Context) {
 	}
 }
 
+// checkFlannelRulesAllowForeign asserts flannel's masquerade and forward rules
+// while tolerating extra chains installed by other software on the node (for
+// example tailscaled's ts-forward and ts-postrouting chains). It filters the
+// POSTROUTING chain for flannel entries and checks the FLANNEL-FWD chain and its
+// jump explicitly instead of comparing the entire FORWARD chain.
+func (kc *kindCluster) checkFlannelRulesAllowForeign(ctx context.Context) {
+	for node, cidr := range kc.nodeCIDRs(ctx) {
+		gomega.Expect(kc.iptablesNatFlannel(node, "/usr/sbin/iptables")).To(gomega.Equal(expectedIptablesPostrouting(cidr)),
+			"node %s has unexpected postrouting rules", node)
+
+		fwd, err := kc.execOnNode(node, "/usr/sbin/iptables", "-t", "filter", "-S", "FORWARD")
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(fwd).To(gomega.ContainSubstring(`-A FORWARD -m comment --comment "flanneld forward" -j FLANNEL-FWD`),
+			"node %s is missing flannel's FORWARD jump", node)
+
+		chain, err := kc.execOnNode(node, "/usr/sbin/iptables", "-t", "filter", "-S", "FLANNEL-FWD")
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		expected := strings.Join([]string{
+			"-N FLANNEL-FWD",
+			fmt.Sprintf(`-A FLANNEL-FWD -s %s -m comment --comment "flanneld forward" -j ACCEPT`, flannelNet),
+			fmt.Sprintf(`-A FLANNEL-FWD -d %s -m comment --comment "flanneld forward" -j ACCEPT`, flannelNet),
+		}, "\n")
+		gomega.Expect(strings.TrimRight(chain, "\n")).To(gomega.Equal(expected),
+			"node %s has unexpected FLANNEL-FWD chain", node)
+	}
+}
+
 // checkIp6tables asserts the IPv6 masquerade and forward rules on both nodes.
 func (kc *kindCluster) checkIp6tables(ctx context.Context) {
 	for node, cidr := range kc.nodeCIDRsV6(ctx) {

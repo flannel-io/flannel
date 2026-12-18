@@ -110,7 +110,7 @@ Flannel provides two HTTP health check endpoints, both served on `--healthz-port
 
 ## Dual-stack
 
-Flannel supports dual-stack mode. This means pods and services could use ipv4 and ipv6 at the same time. Currently, dual-stack is only supported for vxlan, wireguard or host-gw(linux) backends.
+Flannel supports dual-stack mode. This means pods and services could use ipv4 and ipv6 at the same time. Currently, dual-stack is only supported for vxlan, wireguard, tailscale or host-gw(linux) backends.
 
 Requirements:
 * v1.0.1 of flannel binary from [containernetworking/plugins](https://github.com/containernetworking/plugins)

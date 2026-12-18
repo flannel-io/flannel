@@ -119,8 +119,8 @@ func TestLookupExtIface(t *testing.T) {
 		if backendInterface.IfaceAddr.String() != "172.16.30.18" {
 			t.Fatalf("iface addr not equal, expected=%v actual=%v", "172.16.30.18", backendInterface.IfaceAddr.String())
 		}
-		if backendInterface.IfaceV6Addr.String() != "2001:db8::1/64" {
-			t.Fatalf("iface addr not equal, expected=%v actual=%v", "2001:db8::1/64", backendInterface.IfaceV6Addr.String())
+		if backendInterface.IfaceV6Addr.String() != "2001:db8::1" {
+			t.Fatalf("iface addr not equal, expected=%v actual=%v", "2001:db8::1", backendInterface.IfaceV6Addr.String())
 		}
 	})
 

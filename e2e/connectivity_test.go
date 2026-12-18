@@ -45,6 +45,12 @@ var backendSpecs = []backendSpec{
 }
 
 var _ = Describe("flannel backends", func() {
+	if tailscaleEnabled() {
+		// The tailscale spec runs in isolation; mixing it with other backends
+		// would leave tailscale0 routes installed in the shared cluster.
+		return
+	}
+
 	for i := range backendSpecs {
 		spec := backendSpecs[i]
 
@@ -91,6 +97,10 @@ var _ = Describe("flannel backends", func() {
 })
 
 var _ = Describe("flannel dual-stack backends", func() {
+	if tailscaleEnabled() {
+		return
+	}
+
 	for i := range backendSpecs {
 		spec := backendSpecs[i]
 		if !spec.supportsIPv6 {
@@ -144,7 +154,47 @@ func prepareTest(ctx context.Context, kc *kindCluster, backend, cniDelegate stri
 
 	By("waiting for coredns to be ready")
 	Expect(kc.waitForCoreDNS(ctx, 5*time.Minute)).To(Succeed())
+
+	if backend == "tailscale" {
+		By("approving tailscale subnet routes")
+		Expect(kc.approveTailscaleRoutes(ctx)).To(Succeed())
+	}
 }
+
+// The tailscale suite is gated behind E2E_TAILSCALE=1 because it requires a
+// Headscale control server and a tailscaled daemon on every node. It runs in
+// isolation from the standard matrix (see the guards above) so that the
+// tailscale0 routes it installs cannot interfere with other backends.
+var _ = Describe("flannel tailscale backend", func() {
+	if !tailscaleEnabled() {
+		return
+	}
+
+	// Runs in whichever family the suite was started with: IPv4-only by
+	// default, or dual-stack when IP_FAMILY=dual.
+	Context("tailscale", Ordered, func() {
+		AfterEach(func(ctx SpecContext) {
+			if CurrentSpecReport().Failed() {
+				sharedCluster.dumpDebugInfo(ctx)
+			}
+		})
+
+		It("provides pod-to-pod connectivity over the tailnet", func(ctx SpecContext) {
+			prepareTest(ctx, sharedCluster, "tailscale", "", false, enableIPv6)
+			pings(ctx, sharedCluster)
+			if enableIPv6 {
+				By("verifying IPv6 pod-to-pod connectivity over the tailnet")
+				pingsV6(ctx, sharedCluster)
+			}
+			By("verifying source IP preservation across the tailnet")
+			Expect(sharedCluster.verifyTailscaleSourceIP(ctx)).To(Succeed())
+			// Tailscale installs its own FORWARD chains, so assert flannel's
+			// rules tolerantly rather than comparing the whole chain.
+			sharedCluster.checkFlannelRulesAllowForeign(ctx)
+			Expect(sharedCluster.deleteFlannel(ctx)).To(Succeed())
+		})
+	})
+})
 
 // sameNodeService checks that a pod can reach a ClusterIP service whose only
 // endpoint runs on the same node. With the bridge delegate and kube-proxy in
@@ -195,8 +245,12 @@ func pings(ctx context.Context, kc *kindCluster) {
 	Expect(kc.createTestPod(ctx, "multitool2", kindControlPlane)).To(Succeed())
 
 	By("waiting for test pods to be ready")
-	Expect(kc.waitForPodReady(ctx, "default", "multitool1", time.Minute)).To(Succeed())
-	Expect(kc.waitForPodReady(ctx, "default", "multitool2", time.Minute)).To(Succeed())
+	// The multitool image is not preloaded into the kind nodes, so the first
+	// spec to run may spend a while pulling it. Allow extra time here so a slow
+	// pull (e.g. under a constrained or proxied network) does not look like a
+	// connectivity failure.
+	Expect(kc.waitForPodReady(ctx, "default", "multitool1", 5*time.Minute)).To(Succeed())
+	Expect(kc.waitForPodReady(ctx, "default", "multitool2", 5*time.Minute)).To(Succeed())
 
 	ip1, err := kc.podIP(ctx, "multitool1")
 	Expect(err).NotTo(HaveOccurred())

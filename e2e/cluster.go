@@ -187,6 +187,10 @@ func createCluster() (*kindCluster, error) {
 	kc := &kindCluster{provider: provider, name: kindClusterName}
 
 	ginkgo.By("loading images into kind cluster")
+	// Only load the images that are guaranteed to be single-platform. Loading
+	// the multi-arch multitool image with `ctr images import --all-platforms`
+	// fails ("content digest ... not found") because `docker save` does not
+	// contain the other platforms' blobs; kind nodes pull it on first use.
 	for _, img := range []string{flannelImage, iperf3Image} {
 		if err := kc.loadImage(img); err != nil {
 			return kc, fmt.Errorf("loading image %s: %w", img, err)

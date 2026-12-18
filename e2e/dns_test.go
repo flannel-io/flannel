@@ -31,6 +31,10 @@ import (
 // routing and cluster DNS rather than the full backend matrix. It assumes
 // CoreDNS and kube-proxy are healthy in the shared cluster.
 var _ = Describe("flannel service and DNS", Ordered, func() {
+	if tailscaleEnabled() {
+		return
+	}
+
 	const (
 		deploymentName = "dns-web"
 		serviceName    = "dns-web"
