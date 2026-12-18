@@ -2,7 +2,7 @@
 
 Flannel may be paired with several different backends. Once set, the backend should not be changed at runtime.
 
-VXLAN is the recommended choice. host-gw is recommended for more experienced users who want the performance improvement and whose infrastructure support it (typically it can't be used in cloud environments). UDP is suggested for debugging only or for very old kernels that don't support VXLAN.
+VXLAN is the recommended choice. host-gw is recommended for more experienced users who want the performance improvement and whose infrastructure support it (typically it can't be used in cloud environments). UDP is suggested for debugging only or for very old kernels that don't support VXLAN. The UDP backend is deprecated starting with flannel v0.29.0.
 
 In case `firewalld` is enabled on the node the port used by the backend needs to be enabled with `firewall-cmd`:
 ```
@@ -10,6 +10,25 @@ firewall-cmd --permanent --zone=public --add-port=[port]/udp
 ```
 
 For more information on configuration options for Tencent see [TencentCloud VPC Backend for Flannel][tencentcloud-vpc]
+
+## Security considerations
+
+Flannel assumes that the underlay network connecting the nodes is **trusted**. The `vxlan`, `host-gw`, `udp` and `ipip` backends do not authenticate or encrypt traffic between nodes:
+any host that can send packets to a node's backend port can inject packets into the overlay network, including packets with spoofed pod source addresses.
+
+If you use one of these backends, restrict the backend traffic so that only other flannel nodes can reach it, using host firewall rules (iptables/nftables, `firewalld`) or cloud security groups:
+
+| Backend   | IPv4 underlay                    | IPv6 underlay                    |
+|-----------|----------------------------------|----------------------------------|
+| `vxlan`   | UDP 8472 on Linux (or the configured `Port`); UDP 4789 on Windows | UDP 8472 (or the configured `Port`); Linux only |
+| `udp`     | UDP 8285 (or the configured `Port`) | not supported                    |
+| `ipip`    | IP protocol 4 (IP-in-IP)         | not supported                    |
+| `host-gw` | no encapsulation; nodes must share a trusted layer 2 segment | same as IPv4 |
+
+When IPv6 is enabled (dual-stack or IPv6-only), apply the same restrictions to IPv6 traffic, allowing only the nodes' IPv6 addresses.
+Rules configured only with `iptables` do not cover IPv6: use `ip6tables` or an nftables `inet` table as well.
+
+If the underlay network is not trusted (for example traffic crosses the public internet or a network shared with other tenants), use the `wireguard` or `ipsec` backend, which authenticate and encrypt traffic between nodes.
 
 ## Recommended backends
 
@@ -66,14 +85,6 @@ If no private key was generated before the private key is written to `/run/flann
 The static names of the interfaces are `flannel-wg` and `flannel-wg-v6`. WireGuard tools like `wg show` can be used to debug interfaces and peers.
 
 Users of kernels < 5.6 need to [install](https://www.wireguard.com/install/) an additional Wireguard package.
-
-### UDP
-
-Use UDP only for debugging if your network and kernel prevent you from using VXLAN or host-gw.
-
-Type and options:
-* `Type` (string): `udp`
-* `Port` (number): UDP port to use for sending encapsulated packets. Defaults to 8285.
 
 ## Experimental backends
 
@@ -143,3 +154,15 @@ Troubleshooting
 * `ip xfrm policy` can be used to show the installed policies. Flannel installs three policies for each host it connects to. 
 
 Flannel will not restore policies that are manually deleted (unless flannel is restarted). It will also not delete stale policies on startup. They can be removed by rebooting your host or by removing all ipsec state with `ip xfrm state flush && ip xfrm policy flush` and restarting flannel.
+
+## Deprecated backends
+
+### UDP
+
+> **Deprecated:** the UDP backend is deprecated starting with flannel v0.29.0 and will be removed in a future release. Migrate to `vxlan`, or to `wireguard` or `ipsec` if the traffic between nodes must be authenticated and encrypted.
+
+Use UDP only for debugging if your network and kernel prevent you from using VXLAN or host-gw.
+
+Type and options:
+* `Type` (string): `udp`
+* `Port` (number): UDP port to use for sending encapsulated packets. Defaults to 8285.
