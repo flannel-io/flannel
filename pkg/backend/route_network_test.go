@@ -18,6 +18,7 @@ package backend
 
 import (
 	"net"
+	"sync"
 	"testing"
 
 	"github.com/flannel-io/flannel/pkg/ip"
@@ -62,6 +63,55 @@ func TestSyncHostGWLinkIndex(t *testing.T) {
 	nw.syncHostGWLinkIndex(func(string) (int, error) { return 11, nil })
 	if nw.LinkIndex != 5 || nw.routes[0].LinkIndex != 5 {
 		t.Fatalf("ipip index changed: %d %d", nw.LinkIndex, nw.routes[0].LinkIndex)
+	}
+}
+
+func TestSyncHostGWLinkIndexConcurrent(t *testing.T) {
+	iface := &net.Interface{Index: 5, Name: "zt0"}
+	nw := RouteNetwork{
+		SimpleNetwork: SimpleNetwork{ExtIface: &ExternalInterface{Iface: iface}},
+		BackendType:   "host-gw",
+		LinkIndex:     5,
+	}
+	nw.GetRoute = func(l *lease.Lease) *netlink.Route {
+		return &netlink.Route{
+			Dst:       l.Subnet.ToIPNet(),
+			Gw:        l.Attrs.PublicIP.ToIP(),
+			LinkIndex: nw.LinkIndex,
+		}
+	}
+
+	gw := ip.FromIP(net.ParseIP("192.0.2.1"))
+	sn := ip.IP4Net{IP: ip.FromIP(net.ParseIP("10.1.0.0")), PrefixLen: 24}
+	l := lease.Lease{
+		Subnet:     sn,
+		EnableIPv4: true,
+		Attrs:      lease.LeaseAttrs{PublicIP: gw, BackendType: "host-gw"},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			idx := 5
+			if i%2 == 1 {
+				idx = 9
+			}
+			nw.syncHostGWLinkIndex(func(string) (int, error) { return idx, nil })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			nw.handleSubnetEvents([]lease.Event{{Type: lease.EventAdded, Lease: l}})
+			nw.handleSubnetEvents([]lease.Event{{Type: lease.EventRemoved, Lease: l}})
+		}
+	}()
+	wg.Wait()
+
+	if len(nw.routes) != 0 {
+		t.Fatalf("expected empty route cache after removals, got %+v", nw.routes)
 	}
 }
 

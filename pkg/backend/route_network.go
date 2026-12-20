@@ -37,6 +37,7 @@ const (
 type RouteNetwork struct {
 	SimpleNetwork
 	BackendType string
+	mu          sync.Mutex
 	routes      []netlink.Route
 	v6Routes    []netlink.Route
 	SM          subnet.Manager
@@ -98,6 +99,8 @@ func (n *RouteNetwork) Run(ctx context.Context) {
 }
 
 func (n *RouteNetwork) deleteStaleRoutes(batch []lease.Event) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	var expected, v6Expected []*net.IPNet
 	for _, evt := range batch {
 		if evt.Type != lease.EventAdded || evt.Lease.Attrs.BackendType != n.BackendType {
@@ -132,6 +135,8 @@ func (n *RouteNetwork) deleteStaleRoutes(batch []lease.Event) {
 }
 
 func (n *RouteNetwork) handleSubnetEvents(batch []lease.Event) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	for _, evt := range batch {
 		switch evt.Type {
 		case lease.EventAdded:
@@ -291,6 +296,8 @@ func linkIndexByName(name string) (int, error) {
 // syncHostGWLinkIndex points cached host-gw routes at the external interface's
 // current ifindex. Other backends (ipip) use a different link for the route.
 func (n *RouteNetwork) syncHostGWLinkIndex(lookup func(name string) (int, error)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.BackendType != "host-gw" || n.ExtIface == nil || n.ExtIface.Iface == nil || lookup == nil {
 		return
 	}
@@ -321,10 +328,14 @@ func (n *RouteNetwork) syncHostGWLinkIndex(lookup func(name string) (int, error)
 }
 
 func (n *RouteNetwork) checkSubnetExistInV4Routes() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	n.checkSubnetExistInRoutes(n.routes, netlink.FAMILY_V4)
 }
 
 func (n *RouteNetwork) checkSubnetExistInV6Routes() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	n.checkSubnetExistInRoutes(n.v6Routes, netlink.FAMILY_V6)
 }
 
