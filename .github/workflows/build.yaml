@@ -68,3 +68,28 @@ jobs:
 
       - name: build for windows
         run: make dist/flanneld.exe
+
+  build-windows-arm64:
+    runs-on: windows-11-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - name: Set up Go 1.x
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 #v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build flanneld.exe for Windows ARM64
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "0"
+          go build -o dist/flanneld.exe -ldflags "-s -w"
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "0"
+          go test ./pkg/ip/... ./pkg/mac/... ./pkg/routing/... ./pkg/subnet ./pkg/subnet/kube
