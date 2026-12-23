@@ -133,6 +133,10 @@ func CheckNetworkConfig(config *Config) error {
 		if config.SubnetMax != config.SubnetMax&mask {
 			return fmt.Errorf("SubnetMax is not on a SubnetLen boundary: %v", config.SubnetMax)
 		}
+
+		if config.SubnetMin > config.SubnetMax {
+			return fmt.Errorf("SubnetMin %v is after SubnetMax %v", config.SubnetMin, config.SubnetMax)
+		}
 	}
 	if config.EnableIPv6 {
 		if config.IPv6Network.Empty() {
@@ -192,6 +196,10 @@ func CheckNetworkConfig(config *Config) error {
 
 		if !ip.CheckIPv6Subnet(config.IPv6SubnetMax, mask) {
 			return fmt.Errorf("IPv6SubnetMax is not on a SubnetLen boundary: %v", config.IPv6SubnetMax)
+		}
+
+		if config.IPv6SubnetMin.Cmp(config.IPv6SubnetMax) > 0 {
+			return fmt.Errorf("IPv6SubnetMin %v is after IPv6SubnetMax %v", config.IPv6SubnetMin, config.IPv6SubnetMax)
 		}
 	}
 	return nil
