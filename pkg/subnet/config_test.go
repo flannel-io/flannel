@@ -133,3 +133,25 @@ func TestIPv6ConfigOverrides(t *testing.T) {
 		t.Errorf("IPv6SubnetLen mismatch: expected 124, got %d", cfg.IPv6SubnetLen)
 	}
 }
+
+func TestConfigSubnetMinAfterMax(t *testing.T) {
+	s := `{ "Network": "10.3.0.0/16", "SubnetMin": "10.3.8.0", "SubnetMax": "10.3.5.0", "SubnetLen": 24 }`
+	cfg, err := ParseConfig(s)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %s", err)
+	}
+	if err := CheckNetworkConfig(cfg); err == nil {
+		t.Errorf("CheckNetworkConfig accepted SubnetMin %s after SubnetMax %s", cfg.SubnetMin, cfg.SubnetMax)
+	}
+}
+
+func TestIPv6ConfigSubnetMinAfterMax(t *testing.T) {
+	s := `{ "EnableIPv6": true, "IPv6Network": "fc00::/48", "IPv6SubnetMin": "fc00:0:0:f::", "IPv6SubnetMax": "fc00:0:0:1::", "IPv6SubnetLen": 64, "EnableIPv4": false }`
+	cfg, err := ParseConfig(s)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %s", err)
+	}
+	if err := CheckNetworkConfig(cfg); err == nil {
+		t.Errorf("CheckNetworkConfig accepted IPv6SubnetMin %s after IPv6SubnetMax %s", cfg.IPv6SubnetMin, cfg.IPv6SubnetMax)
+	}
+}
