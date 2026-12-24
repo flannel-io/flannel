@@ -66,6 +66,9 @@ type LeaseWatchResult struct {
 	Events   []Event     `json:"events"`
 	Snapshot []Lease     `json:"snapshot"` //Only used in etcd
 	Cursor   interface{} `json:"cursor"`   //Only used in etcd
+	// Incomplete is set when Snapshot may lack some existing leases, so it
+	// must not be used to decide which leases no longer exist.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 type LeaseWatcher struct {

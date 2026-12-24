@@ -1,0 +1,58 @@
+suite: test rbac
+templates:
+  - rbac.yaml
+tests:
+  - it: should grant pod and namespace informer permissions when netpol is enabled
+    documentIndex: 0
+    set:
+      netpol.enabled: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - pods
+              - nodes
+            verbs:
+              - get
+              - list
+              - watch
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - namespaces
+            verbs:
+              - get
+              - list
+              - watch
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - "networking.k8s.io"
+            resources:
+              - networkpolicies
+            verbs:
+              - list
+              - watch
+
+  - it: should not grant policy API permissions when netpol is disabled
+    documentIndex: 0
+    set:
+      netpol.enabled: false
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups:
+              - "networking.k8s.io"
+            resources:
+              - networkpolicies
+            verbs:
+              - list
+              - watch

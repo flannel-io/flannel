@@ -67,6 +67,7 @@ func (be *HostgwBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup
 
 	if config.EnableIPv4 {
 		attrs.PublicIP = ip.FromIP(be.extIface.ExtAddr)
+		n.Network = config.Network.ToIPNet()
 		n.GetRoute = func(lease *lease.Lease) *netlink.Route {
 			return &netlink.Route{
 				Dst:       lease.Subnet.ToIPNet(),
@@ -78,6 +79,7 @@ func (be *HostgwBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup
 
 	if config.EnableIPv6 {
 		attrs.PublicIPv6 = ip.FromIP6(be.extIface.ExtV6Addr)
+		n.IPv6Network = config.IPv6Network.ToIPNet()
 		n.GetV6Route = func(lease *lease.Lease) *netlink.Route {
 			return &netlink.Route{
 				Dst:       lease.IPv6Subnet.ToIPNet(),

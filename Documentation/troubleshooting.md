@@ -7,6 +7,49 @@ In Docker v1.13 and later, the default iptables forwarding policy was changed to
 
 This problems manifests itself as connectivity problems between containers running on different hosts. To resolve it upgrade to the latest version of flannel.
 
+## Stale routes
+Routes to other nodes are only removed when flannel sees the node's lease being removed. If a node is deleted while flannel is not running on a host, its route would otherwise stay in the host's routing table. To avoid that, the `host-gw`, `ipip` and `vxlan` backends remove, at startup, the routes that point through a gateway to a subnet inside the flannel network and that does not belong to any current node, including such a route to the host's own subnet. To avoid deleting routes that were not created by flannel (for example if the configured `Network` is wider than the real cluster CIDR), only routes whose prefix length matches the node subnet length are considered, and on the external interface only routes tagged by flannel are removed. Flannel tags the routes it installs with the routing protocol `77` (shown as `proto 77` by `ip route`); untagged routes are still removed on the flannel VXLAN/IPIP devices. Untagged routes left on the external interface by an older flannel version (e.g. with `host-gw`) must be removed manually. This cleanup is skipped if the lease of a node cannot be read (e.g. missing annotations with the kube subnet manager, or an unreadable subnet entry in etcd); in that case flannel logs `Initial set of leases is incomplete, not removing stale routes`.
+
+## br_netfilter
+When pods are attached to a Linux bridge (the default `bridge` CNI delegate used by flannel) and kube-proxy runs in `iptables` or `ipvs` mode, bridged traffic must go through iptables. This requires the `br_netfilter` kernel module and the `net.bridge.bridge-nf-call-iptables=1` sysctl (`net.bridge.bridge-nf-call-ip6tables=1` for IPv6). Without them, traffic from a pod to a service backed by a pod on the same node may fail.
+
+When flannel is not configured with `EnableNFTables`, it logs a warning at startup if the sysctl is missing or not set to `1`:
+```
+br_netfilter check failed: open /proc/sys/net/bridge/bridge-nf-call-iptables: no such file or directory. ...
+```
+
+To resolve it, load the module and enable the sysctl on each node:
+```
+modprobe br_netfilter
+sysctl -w net.bridge.bridge-nf-call-iptables=1
+sysctl -w net.bridge.bridge-nf-call-ip6tables=1
+```
+
+`br_netfilter` is deprecated in the Linux kernel, is disabled in user namespaces since v7.4, and is not shipped by some distributions such as RHEL 10. In those environments, run kube-proxy in `nftables` mode or use the `ptp` CNI delegate instead of `bridge`. For example, the following CNI configuration uses `ptp`. Note that `ipam` must be set at the top level, not in `delegate`:
+```json
+{
+  "name": "cbr0",
+  "cniVersion": "0.3.1",
+  "plugins": [
+    {
+      "type": "flannel",
+      "ipam": {
+        "routes": [{"dst": "0.0.0.0/0"}]
+      },
+      "delegate": {
+        "type": "ptp"
+      }
+    },
+    {
+      "type": "portmap",
+      "capabilities": {
+        "portMappings": true
+      }
+    }
+  ]
+}
+```
+
 
 ## Logging
 Flannel uses the `klog` library but only supports logging to stderr. The severity level can't be changed but the verbosity can be changed with the `-v` option. Flannel does not make extensive use of the verbosity level but increasing the value from `0` (the default) will result in some additional logs. To get the most detailed logs, use `-v=10`
@@ -81,11 +124,15 @@ There are two flannel specific choices that can have a big impact on performance
 
 
 ## Firewalls
-When using `udp` backend, flannel uses UDP port 8285 for sending encapsulated packets.
+When using `udp` backend, flannel uses UDP port 8285 (or the configured `Port`) for sending encapsulated packets.
 
-When using `vxlan` backend, kernel uses UDP port 8472 for sending encapsulated packets.
+When using `vxlan` backend, kernel uses UDP port 8472 (or the configured `Port`) on Linux, and UDP port 4789 on Windows, for sending encapsulated packets.
 
-Make sure that your firewall rules allow this traffic for all hosts participating in the overlay network.
+When using `ipip` backend, IP protocol 4 (IP-in-IP) is used for encapsulated packets.
+
+Make sure that your firewall rules allow this traffic for all hosts participating in the overlay network, and only for those hosts.
+These backends do not authenticate their traffic, so the ports must not be reachable from untrusted networks.
+When IPv6 is enabled, the same rules are needed for IPv6 traffic (for example with `ip6tables`). See [Security considerations](backends.md#security-considerations).
 
 Make sure that your firewall rules allow traffic from pod network cidr visit your kubernetes master node.
 

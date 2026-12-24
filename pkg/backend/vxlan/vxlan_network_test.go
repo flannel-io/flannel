@@ -422,7 +422,7 @@ func TestRecreatedDeviceGetsKnownLeases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, _, err := createVXLANDevice(ctx, sm.config, cfg, sm, extIface.Index, net.ParseIP("192.0.2.1"), nil)
+	dev, _, err := createVXLANDevice(ctx, sm.config, cfg, sm, extIface.Index, net.ParseIP("192.0.2.1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,6 +435,9 @@ func TestRecreatedDeviceGetsKnownLeases(t *testing.T) {
 		subnetMgr:     sm,
 	}
 	nw.knownLeases.OwnLease = own
+	// The fake subnet manager returns no stored MAC address, as the kube
+	// subnet manager does when the API server cannot be reached.
+	oldMAC := dev.MACAddr().String()
 
 	// What Run does for a lease event.
 	events := []lease.Event{{Type: lease.EventAdded, Lease: remote}}
@@ -458,9 +461,14 @@ func TestRecreatedDeviceGetsKnownLeases(t *testing.T) {
 	}
 	addDummyLink(t, extName, "192.0.2.1/24")
 
-	newDev, newV6Dev, err := nw.reCreateVxlan(ctx)
+	prevMAC, prevV6MAC := nw.deviceMACs()
+	newDev, newV6Dev, err := nw.reCreateVxlan(ctx, prevMAC, prevV6MAC)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The other nodes keep this MAC address in their ARP and FDB entries.
+	if got := newDev.MACAddr().String(); got != oldMAC {
+		t.Fatalf("recreated %s has MAC %s, want the previous MAC %s", devName, got, oldMAC)
 	}
 	nw.useRecreatedDevices(recreatedDevices{dev: newDev, v6Dev: newV6Dev})
 	if !hasRoute(t, devName, remoteNet) {

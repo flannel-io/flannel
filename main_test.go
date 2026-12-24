@@ -73,6 +73,35 @@ func TestReadIP6CIDRFromSubnetFileInvalidOnlyReturnsEmpty(t *testing.T) {
 	}
 }
 
+func TestCheckBrNetfilter(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, contents string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(contents), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return p
+	}
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "module not loaded", path: filepath.Join(dir, "missing"), wantErr: true},
+		{name: "sysctl disabled", path: write("disabled", "0\n"), wantErr: true},
+		{name: "sysctl enabled", path: write("enabled", "1\n"), wantErr: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkBrNetfilter(tc.path); (err != nil) != tc.wantErr {
+				t.Fatalf("checkBrNetfilter() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func writeSubnetFile(t *testing.T, contents string) string {
 	t.Helper()
 

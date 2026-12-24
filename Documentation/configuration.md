@@ -42,14 +42,16 @@ The value of the config is a JSON dictionary with the following keys:
 
 * `Backend` (dictionary): Type of backend to use and specific configurations for that backend.
    The list of available backends and the keys that can be put into the this dictionary are listed in [Backends](backends.md).
-   Defaults to `vxlan` backend.
+   Defaults to `vxlan` backend when `Backend` is omitted. Note that flannel releases prior to v0.29.0 defaulted to the `udp` backend, which is deprecated starting with v0.29.0;
+   if you upgrade a cluster whose configuration does not set `Backend`, set `"Backend": {"Type": "udp"}` explicitly to keep the
+   previous behavior, or migrate all nodes to `vxlan` at once, since the backend must not differ between nodes.
 
 Subnet leases have a duration of 24 hours. Leases are renewed within 1 hour of their expiration,
 unless a different renewal margin is set with the ``--subnet-lease-renew-margin`` option.
 
 ## Example configuration JSON
 
-The following configuration illustrates the use of most options with `udp` backend.
+The following configuration illustrates the use of most options with `vxlan` backend.
 
 ```json
 {
@@ -58,8 +60,9 @@ The following configuration illustrates the use of most options with `udp` backe
 	"SubnetMin": "10.10.0.0",
 	"SubnetMax": "10.99.0.0",
 	"Backend": {
-		"Type": "udp",
-		"Port": 7890
+		"Type": "vxlan",
+		"VNI": 1,
+		"Port": 8472
 	}
 }
 ```

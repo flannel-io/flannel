@@ -12,7 +12,7 @@ flannel:
   # kube-flannel image
   image:
     repository: ghcr.io/flannel-io/flannel
-    tag: v0.28.11
+    tag: v0.29.0
   flannel_cni:
     image:
       repository: ghcr.io/flannel-io/flannel-cni-plugin
@@ -97,6 +97,18 @@ flannel:
     readinessProbe:
       initialDelaySeconds: 5
       periodSeconds: 10
+  # Affinity for the kube-flannel daemonset. Helm merges maps with these defaults.
+  # Lists are replaced: when overriding nodeSelectorTerms, include the Linux OS
+  # constraint if still needed. Set affinity: null to omit affinity entirely.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: kubernetes.io/os
+            operator: In
+            values:
+            - linux
   tolerations:
   - effect: NoExecute
     operator: Exists

@@ -62,8 +62,10 @@ func dynamicResource(dyn dynamic.Interface, gvr schema.GroupVersionResource, nam
 // the flannel image, net-conf.json and, for the udp backend, the privileged
 // flag) and applies it via the dynamic client. It replaces write-flannel-conf +
 // install-flannel. The list of created objects is stored for later deletion.
-func (kc *kindCluster) installFlannel(ctx context.Context, backend string, enableNFTables, enableIPv6 bool) error {
-	objs, err := renderFlannelManifest(backend, enableNFTables, enableIPv6)
+// cniDelegate selects the CNI plugin flannel delegates to; empty keeps the
+// manifest's default (bridge).
+func (kc *kindCluster) installFlannel(ctx context.Context, backend, cniDelegate string, enableNFTables, enableIPv6 bool) error {
+	objs, err := renderFlannelManifest(backend, cniDelegate, enableNFTables, enableIPv6)
 	if err != nil {
 		return err
 	}
@@ -205,7 +207,7 @@ func (kc *kindCluster) restMapper() (meta.RESTMapper, error) {
 }
 
 // renderFlannelManifest loads the shipped manifest and patches it in place.
-func renderFlannelManifest(backend string, enableNFTables, enableIPv6 bool) ([]*unstructured.Unstructured, error) {
+func renderFlannelManifest(backend, cniDelegate string, enableNFTables, enableIPv6 bool) ([]*unstructured.Unstructured, error) {
 	raw, err := os.ReadFile(flannelManifestPath)
 	if err != nil {
 		return nil, err
@@ -237,6 +239,15 @@ func renderFlannelManifest(backend string, enableNFTables, enableIPv6 bool) ([]*
 			if err := unstructured.SetNestedField(obj.Object, netConf, "data", "net-conf.json"); err != nil {
 				return nil, err
 			}
+			if cniDelegate != "" {
+				cniConf, err := cniConfForDelegate(cniDelegate)
+				if err != nil {
+					return nil, err
+				}
+				if err := unstructured.SetNestedField(obj.Object, cniConf, "data", "cni-conf.json"); err != nil {
+					return nil, err
+				}
+			}
 		case "DaemonSet":
 			if err := patchFlannelDaemonSet(obj, backend); err != nil {
 				return nil, err
@@ -244,6 +255,41 @@ func renderFlannelManifest(backend string, enableNFTables, enableIPv6 bool) ([]*
 		}
 	}
 	return objs, nil
+}
+
+// cniConfForDelegate returns a CNI conflist that makes flannel delegate to the
+// given plugin instead of the default bridge.
+func cniConfForDelegate(delegate string) (string, error) {
+	switch delegate {
+	case "ptp":
+		// ptp does not need br_netfilter. ipam must be set on the flannel plugin
+		// (not in delegate) to add the default route; flannel adds the route to
+		// the pod network itself.
+		return `{
+  "name": "cbr0",
+  "cniVersion": "1.0.0",
+  "plugins": [
+    {
+      "type": "flannel",
+      "ipam": {
+        "routes": [{"dst": "0.0.0.0/0"}]
+      },
+      "delegate": {
+        "type": "ptp"
+      }
+    },
+    {
+      "type": "portmap",
+      "capabilities": {
+        "portMappings": true
+      }
+    }
+  ]
+}
+`, nil
+	default:
+		return "", fmt.Errorf("unsupported CNI delegate %q", delegate)
+	}
 }
 
 func patchFlannelDaemonSet(obj *unstructured.Unstructured, backend string) error {

@@ -286,17 +286,17 @@ func main() {
 	}
 
 	if runtime.GOOS != "windows" && !config.EnableNFTables {
-		// From Kubernetes 1.30 kubeadm doesn't check if the br_netfilter module is loaded and in case it's missing Flannel wrongly starts
+		// br_netfilter is only needed when pods are attached to a bridge (default CNI delegate) and kube-proxy
+		// runs in iptables or ipvs mode. It is deprecated in the kernel and unavailable in some environments
+		// (e.g. user namespaces since v7.4, RHEL 10), so only warn instead of refusing to start.
 		if config.EnableIPv4 {
-			if _, err = os.Stat("/proc/sys/net/bridge/bridge-nf-call-iptables"); os.IsNotExist(err) {
-				log.Error("Failed to check br_netfilter: ", err)
-				os.Exit(1)
+			if err := checkBrNetfilter(brNetfilterIPv4Sysctl); err != nil {
+				log.Warningf("br_netfilter check failed: %v. %s", err, brNetfilterHint)
 			}
 		}
 		if config.EnableIPv6 {
-			if _, err = os.Stat("/proc/sys/net/bridge/bridge-nf-call-ip6tables"); os.IsNotExist(err) {
-				log.Error("Failed to check br_netfilter: ", err)
-				os.Exit(1)
+			if err := checkBrNetfilter(brNetfilterIPv6Sysctl); err != nil {
+				log.Warningf("br_netfilter check failed: %v. %s", err, brNetfilterHint)
 			}
 		}
 	}
@@ -674,6 +674,27 @@ func ReadIP6CIDRsFromSubnetFile(path string, CIDRKey string) []ip.IP6Net {
 		}
 	}
 	return prevCIDRs
+}
+
+const (
+	brNetfilterIPv4Sysctl = "/proc/sys/net/bridge/bridge-nf-call-iptables"
+	brNetfilterIPv6Sysctl = "/proc/sys/net/bridge/bridge-nf-call-ip6tables"
+	brNetfilterHint       = "If pods use the bridge CNI delegate and kube-proxy runs in iptables or ipvs mode, " +
+		"load the br_netfilter module and set the sysctl to 1, otherwise traffic to services may fail. " +
+		"Alternatively, use the ptp CNI delegate or kube-proxy in nftables mode"
+)
+
+// checkBrNetfilter returns an error if the given bridge-nf-call sysctl is missing
+// (br_netfilter not loaded) or is not enabled.
+func checkBrNetfilter(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if v := strings.TrimSpace(string(data)); v != "1" {
+		return fmt.Errorf("%s is set to %q, expected \"1\"", path, v)
+	}
+	return nil
 }
 
 func newTrafficManager(useNftables bool) trafficmngr.TrafficManager {

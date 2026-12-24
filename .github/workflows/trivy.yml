@@ -13,7 +13,7 @@ on:
     - cron: '34 5 * * 2'
 
 env:
-  GO_VERSION: "1.26"
+  GO_VERSION: "1.26.12"
   REPOSITORY: flannel/flannel
 
 permissions:
@@ -49,6 +49,6 @@ jobs:
           trivyignores: '.trivyignore'
 
       - name: Upload Trivy scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           sarif_file: 'trivy-results.sarif'

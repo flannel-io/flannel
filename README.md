@@ -85,7 +85,7 @@ curl -O -L https://github.com/containernetworking/plugins/releases/download/v1.7
 tar -C /opt/cni/bin -xzf cni-plugins-linux-$ARCH-v1.7.1.tgz
 ```
 
-Flannel requires the br_netfilter module to start and from version 1.30 kubeadm doesn't check if the module is installed and Flannel will not rightly start in case the module is missing.
+When pods are attached to a bridge (the default CNI delegate) and kube-proxy runs in `iptables` or `ipvs` mode, the `br_netfilter` kernel module must be loaded and `net.bridge.bridge-nf-call-iptables` (and `net.bridge.bridge-nf-call-ip6tables` for IPv6) must be set to `1`. Since Kubernetes 1.30, kubeadm no longer checks this. Flannel logs a warning at startup if the module is missing or the sysctl is disabled. `br_netfilter` is deprecated in the Linux kernel and unavailable in some environments, so consider using kube-proxy in `nftables` mode or the `ptp` CNI delegate instead. See [Troubleshooting](Documentation/troubleshooting.md#br_netfilter).
 
 ## Getting started on Docker
 

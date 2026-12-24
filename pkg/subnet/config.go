@@ -45,7 +45,7 @@ func parseBackendType(be json.RawMessage) (string, error) {
 	}
 
 	if len(be) == 0 {
-		return "udp", nil
+		return "vxlan", nil
 	} else if err := json.Unmarshal(be, &bt); err != nil {
 		return "", fmt.Errorf("error decoding Backend property of config: %v", err)
 	}

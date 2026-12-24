@@ -46,6 +46,10 @@ func TestConfigDefaults(t *testing.T) {
 	if cfg.SubnetLen != 24 {
 		t.Errorf("SubnetLen mismatch: expected 24, got %d", cfg.SubnetLen)
 	}
+
+	if cfg.BackendType != "vxlan" {
+		t.Errorf("BackendType mismatch: expected vxlan, got %s", cfg.BackendType)
+	}
 }
 
 func TestIPv6ConfigDefaults(t *testing.T) {

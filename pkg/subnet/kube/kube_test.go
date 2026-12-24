@@ -23,6 +23,7 @@ import (
 	"github.com/flannel-io/flannel/pkg/lease"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func TestContainsCIDR(t *testing.T) {
@@ -116,5 +117,121 @@ func TestHandleUpdateLeaseEvent(t *testing.T) {
 		if actual := len(ksm.events) == 1; actual != tc.expected {
 			t.Errorf("%s: expected lease event %t, but was %t.", tc.name, tc.expected, actual)
 		}
+	}
+}
+
+func TestWatchLeasesStartsWithSnapshot(t *testing.T) {
+	a, err := newAnnotations("flannel.alpha.coreos.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newNode := func(name, podCIDR string, managed bool) *v1.Node {
+		n := &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name,
+				Annotations: map[string]string{
+					a.BackendType:     "vxlan",
+					a.BackendData:     `{"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:01"}`,
+					a.BackendPublicIP: "192.0.2.10",
+				},
+			},
+			Spec: v1.NodeSpec{PodCIDRs: []string{podCIDR}},
+		}
+		if managed {
+			n.Annotations[a.SubnetKubeManaged] = "true"
+		}
+		return n
+	}
+
+	store := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	for _, n := range []*v1.Node{
+		newNode("node1", "10.244.1.0/24", true),
+		newNode("node2", "10.244.2.0/24", true),
+		newNode("unmanaged", "10.244.3.0/24", false),
+	} {
+		if err := store.Add(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ksm := &kubeSubnetManager{
+		enableIPv4:  true,
+		annotations: a,
+		events:      make(chan lease.Event),
+		nodeStore:   store,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	receiver := make(chan []lease.LeaseWatchResult)
+	go func() { _ = ksm.WatchLeases(ctx, receiver) }()
+
+	results := <-receiver
+	if len(results) != 1 || len(results[0].Events) != 0 || results[0].Incomplete {
+		t.Fatalf("expected a single complete snapshot result, got %#v", results)
+	}
+	subnets := map[string]lease.Lease{}
+	for _, l := range results[0].Snapshot {
+		subnets[l.Subnet.String()] = l
+	}
+	node1, ok1 := subnets["10.244.1.0/24"]
+	_, ok2 := subnets["10.244.2.0/24"]
+	if len(subnets) != 2 || !ok1 || !ok2 {
+		t.Fatalf("unexpected snapshot subnets: %v", subnets)
+	}
+
+	// The informer bootstrap event for a lease of the snapshot is dropped,
+	// later events for the same lease are forwarded.
+	ksm.events <- lease.Event{Type: lease.EventAdded, Lease: node1}
+	ksm.events <- lease.Event{Type: lease.EventAdded, Lease: node1}
+	results = <-receiver
+	if len(results) != 1 || len(results[0].Events) != 1 || results[0].Events[0].Lease.Subnet.String() != "10.244.1.0/24" {
+		t.Errorf("expected only the second event for node1, got %#v", results)
+	}
+
+	// A changed lease is forwarded even if it is the first event for the node.
+	node2, err := ksm.nodeToLease(*newNode("node2", "10.244.2.0/24", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node2.Attrs.BackendData = []byte(`{"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:02"}`)
+	ksm.events <- lease.Event{Type: lease.EventAdded, Lease: node2}
+	results = <-receiver
+	if len(results) != 1 || len(results[0].Events) != 1 || results[0].Events[0].Lease.Subnet.String() != "10.244.2.0/24" {
+		t.Errorf("expected the changed node2 event, got %#v", results)
+	}
+}
+
+func TestWatchLeasesIncompleteSnapshot(t *testing.T) {
+	a, err := newAnnotations("flannel.alpha.coreos.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	if err := store.Add(&v1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "broken",
+			Annotations: map[string]string{a.SubnetKubeManaged: "true"},
+		},
+		Spec: v1.NodeSpec{PodCIDRs: []string{"10.244.1.0/24"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ksm := &kubeSubnetManager{
+		enableIPv4:  true,
+		annotations: a,
+		events:      make(chan lease.Event),
+		nodeStore:   store,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	receiver := make(chan []lease.LeaseWatchResult)
+	go func() { _ = ksm.WatchLeases(ctx, receiver) }()
+
+	results := <-receiver
+	if len(results) != 1 || len(results[0].Snapshot) != 0 || !results[0].Incomplete {
+		t.Errorf("expected an empty incomplete snapshot, got %#v", results)
 	}
 }
