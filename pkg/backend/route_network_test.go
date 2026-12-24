@@ -103,6 +103,9 @@ func TestSyncHostGWLinkIndexConcurrent(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
+		// run netlink calls in a private namespace so they don't touch the host
+		teardown := ns.SetUpNetlinkTest(t)
+		defer teardown()
 		for i := 0; i < 50; i++ {
 			nw.handleSubnetEvents([]lease.Event{{Type: lease.EventAdded, Lease: l}})
 			nw.handleSubnetEvents([]lease.Event{{Type: lease.EventRemoved, Lease: l}})
