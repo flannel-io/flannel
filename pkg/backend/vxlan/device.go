@@ -46,11 +46,24 @@ type vxlanDevice struct {
 	directRouting bool
 }
 
-// vxlanOverhead is the bytes reserved for the VXLAN header when deriving the
-// device MTU from the underlying link.
-const vxlanOverhead = 50
+// vxlanOverhead is the bytes reserved for the VXLAN encapsulation over IPv4
+// (Ethernet + IPv4 + UDP + VXLAN) when deriving the device MTU from the
+// underlying link. vxlanOverheadIPv6 is the same reservation over IPv6, where
+// the IP header is 20 bytes larger.
+const (
+	vxlanOverhead     = 50
+	vxlanOverheadIPv6 = 70
+)
 
-func desiredVxlanMTU(devMTU int) int {
+// desiredVxlanMTU returns the MTU for a VXLAN device on an underlying link of
+// devMTU bytes. The kernel rejects an MTU above lowerdev MTU minus the
+// encapsulation overhead in vxlan_change_mtu, and that overhead depends on the
+// address family of the VTEP, so an IPv6 VTEP (flannel-v6.<VNI>) leaves 70
+// bytes instead of 50.
+func desiredVxlanMTU(devMTU int, vtepAddr net.IP) int {
+	if vtepAddr != nil && vtepAddr.To4() == nil {
+		return devMTU - vxlanOverheadIPv6
+	}
 	return devMTU - vxlanOverhead
 }
 
@@ -93,7 +106,7 @@ func newVXLANDevice(devAttrs *vxlanDeviceAttrs) (*vxlanDevice, error) {
 		return nil, err
 	}
 
-	wantMTU := desiredVxlanMTU(devAttrs.MTU)
+	wantMTU := desiredVxlanMTU(devAttrs.MTU, devAttrs.vtepAddr)
 	if link.MTU != wantMTU {
 		if err := netlink.LinkSetMTU(link, wantMTU); err != nil {
 			return nil, fmt.Errorf("failed to set VXLAN device MTU to %d: %v", wantMTU, err)

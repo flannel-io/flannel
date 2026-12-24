@@ -23,11 +23,29 @@ import (
 )
 
 func TestDesiredVxlanMTU(t *testing.T) {
-	if got, want := desiredVxlanMTU(1500), 1450; got != want {
-		t.Fatalf("desiredVxlanMTU(1500) = %d, want %d", got, want)
+	v4 := net.IPv4(192, 168, 0, 2)
+	v6 := net.ParseIP("fc00:f853:ccd:e793::3")
+
+	tests := []struct {
+		name     string
+		devMTU   int
+		vtepAddr net.IP
+		want     int
+	}{
+		{"ipv4 vtep", 1500, v4, 1450},
+		{"ipv4 vtep jumbo", 9001, v4, 8951},
+		{"no vtep address", 1500, nil, 1450},
+		// An IPv6 VTEP reserves 70 bytes; asking for 1450 on a 1500 link
+		// fails with EINVAL ("failed to set VXLAN device MTU to 1450").
+		{"ipv6 vtep", 1500, v6, 1430},
+		{"ipv6 vtep jumbo", 9001, v6, 8931},
 	}
-	if got, want := desiredVxlanMTU(9001), 8951; got != want {
-		t.Fatalf("desiredVxlanMTU(9001) = %d, want %d", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := desiredVxlanMTU(tt.devMTU, tt.vtepAddr); got != tt.want {
+				t.Fatalf("desiredVxlanMTU(%d, %v) = %d, want %d", tt.devMTU, tt.vtepAddr, got, tt.want)
+			}
+		})
 	}
 }
 
