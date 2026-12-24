@@ -135,9 +135,15 @@ func (lw *LeaseWatcher) Reset(leases []Lease) []Event {
 		batch = append(batch, Event{EventRemoved, l})
 	}
 
-	// copy the leases over (caution: don't just assign a slice)
-	lw.Leases = make([]Lease, len(leases))
-	copy(lw.Leases, leases)
+	// copy the remote leases over (caution: don't just assign a slice).
+	// The own lease is left out, like in Update, so that a later snapshot
+	// does not report it as removed.
+	lw.Leases = make([]Lease, 0, len(leases))
+	for _, l := range leases {
+		if !sameSubnet(l.EnableIPv4, l.EnableIPv6, *lw.OwnLease, l) {
+			lw.Leases = append(lw.Leases, l)
+		}
+	}
 
 	return batch
 }
