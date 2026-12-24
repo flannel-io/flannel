@@ -224,7 +224,7 @@ func (nftm *NFTablesManager) addMasqRules(ctx context.Context,
 	tx.Add(&knftables.Rule{
 		Chain: postrtgChain,
 		Rule: knftables.Concat(
-			"meta mark", "0x4000", //TODO_TF: check the correct value when deploying kube-proxy
+			"meta mark", "&", "0x4000", "==", "0x4000", // same as trafficmngr.KubeProxyMark
 			"return",
 		),
 	})
@@ -249,8 +249,8 @@ func (nftm *NFTablesManager) addMasqRules(ctx context.Context,
 	tx.Add(&knftables.Rule{
 		Chain: postrtgChain,
 		Rule: knftables.Concat(
-			family, "saddr", "!=", podCidr,
-			family, "daddr", clusterCidr,
+			family, "saddr", "!=", clusterCidr,
+			family, "daddr", podCidr,
 			"return",
 		),
 	})

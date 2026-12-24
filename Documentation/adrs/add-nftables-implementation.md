@@ -54,12 +54,12 @@ table flannel {
     chain flannel-postrtg {
         type nat hook postrouting priority 0; 
         # kube-proxy
-        meta mark 0x4000/0x4000 return
+        meta mark & 0x4000 == 0x4000 return
         # don't NAT traffic within overlay network 
         ip saddr $pod_cidr ip daddr $cluster_cidr return 
         ip saddr $cluster_cidr ip daddr $pod_cidr return 
         # Prevent performing Masquerade on external traffic which arrives from a Node that owns the container/pod IP address
-        ip saddr != $pod_cidr ip daddr $cluster_cidr return 
+        ip saddr != $cluster_cidr ip daddr $pod_cidr return 
         # NAT if it's not multicast traffic
         ip saddr $cluster_cidr ip daddr != 224.0.0.0/4 nat 
         # Masquerade anything headed towards flannel from the host
