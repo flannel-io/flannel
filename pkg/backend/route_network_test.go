@@ -18,6 +18,7 @@ package backend
 
 import (
 	"net"
+	"sync"
 	"testing"
 
 	"github.com/flannel-io/flannel/pkg/ip"
@@ -25,6 +26,97 @@ import (
 	"github.com/flannel-io/flannel/pkg/ns"
 	"github.com/vishvananda/netlink"
 )
+
+func TestSyncHostGWLinkIndex(t *testing.T) {
+	iface := &net.Interface{Index: 5, Name: "zt0"}
+	dst := &net.IPNet{IP: net.ParseIP("10.1.0.0").To4(), Mask: net.CIDRMask(24, 32)}
+	nw := RouteNetwork{
+		SimpleNetwork: SimpleNetwork{ExtIface: &ExternalInterface{Iface: iface}},
+		BackendType:   "host-gw",
+		LinkIndex:     5,
+		routes:        []netlink.Route{{Dst: dst, LinkIndex: 5}},
+		v6Routes:      []netlink.Route{{LinkIndex: 5}},
+	}
+	nw.syncHostGWLinkIndex(func(name string) (int, error) {
+		if name != "zt0" {
+			t.Fatalf("lookup name = %q", name)
+		}
+		return 9, nil
+	})
+	if nw.LinkIndex != 9 || iface.Index != 9 {
+		t.Fatalf("index = %d iface = %d", nw.LinkIndex, iface.Index)
+	}
+	if nw.routes[0].LinkIndex != 9 || nw.v6Routes[0].LinkIndex != 9 {
+		t.Fatalf("routes not updated: %+v %+v", nw.routes[0], nw.v6Routes[0])
+	}
+
+	// same index is a no-op
+	nw.syncHostGWLinkIndex(func(string) (int, error) { return 9, nil })
+	if nw.LinkIndex != 9 {
+		t.Fatal(nw.LinkIndex)
+	}
+
+	// ipip routes use the tunnel link, not the external iface
+	nw.BackendType = "ipip"
+	nw.LinkIndex = 5
+	nw.routes[0].LinkIndex = 5
+	nw.syncHostGWLinkIndex(func(string) (int, error) { return 11, nil })
+	if nw.LinkIndex != 5 || nw.routes[0].LinkIndex != 5 {
+		t.Fatalf("ipip index changed: %d %d", nw.LinkIndex, nw.routes[0].LinkIndex)
+	}
+}
+
+func TestSyncHostGWLinkIndexConcurrent(t *testing.T) {
+	iface := &net.Interface{Index: 5, Name: "zt0"}
+	nw := RouteNetwork{
+		SimpleNetwork: SimpleNetwork{ExtIface: &ExternalInterface{Iface: iface}},
+		BackendType:   "host-gw",
+		LinkIndex:     5,
+	}
+	nw.GetRoute = func(l *lease.Lease) *netlink.Route {
+		return &netlink.Route{
+			Dst:       l.Subnet.ToIPNet(),
+			Gw:        l.Attrs.PublicIP.ToIP(),
+			LinkIndex: nw.LinkIndex,
+		}
+	}
+
+	gw := ip.FromIP(net.ParseIP("192.0.2.1"))
+	sn := ip.IP4Net{IP: ip.FromIP(net.ParseIP("10.1.0.0")), PrefixLen: 24}
+	l := lease.Lease{
+		Subnet:     sn,
+		EnableIPv4: true,
+		Attrs:      lease.LeaseAttrs{PublicIP: gw, BackendType: "host-gw"},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			idx := 5
+			if i%2 == 1 {
+				idx = 9
+			}
+			nw.syncHostGWLinkIndex(func(string) (int, error) { return idx, nil })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		// run netlink calls in a private namespace so they don't touch the host
+		teardown := ns.SetUpNetlinkTest(t)
+		defer teardown()
+		for i := 0; i < 50; i++ {
+			nw.handleSubnetEvents([]lease.Event{{Type: lease.EventAdded, Lease: l}})
+			nw.handleSubnetEvents([]lease.Event{{Type: lease.EventRemoved, Lease: l}})
+		}
+	}()
+	wg.Wait()
+
+	if len(nw.routes) != 0 {
+		t.Fatalf("expected empty route cache after removals, got %+v", nw.routes)
+	}
+}
 
 func TestRouteCache(t *testing.T) {
 	teardown := ns.SetUpNetlinkTest(t)
