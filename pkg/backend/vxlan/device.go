@@ -46,6 +46,49 @@ type vxlanDevice struct {
 	directRouting bool
 }
 
+// vxlanOverhead is the bytes reserved for the VXLAN encapsulation over IPv4
+// (Ethernet + IPv4 + UDP + VXLAN) when deriving the device MTU from the
+// underlying link. vxlanOverheadIPv6 is the same reservation over IPv6, where
+// the IP header is 20 bytes larger.
+const (
+	vxlanOverhead     = 50
+	vxlanOverheadIPv6 = 70
+)
+
+// desiredVxlanMTU returns the MTU for a VXLAN device on an underlying link of
+// devMTU bytes. The kernel rejects an MTU above lowerdev MTU minus the
+// encapsulation overhead in vxlan_change_mtu, and that overhead depends on the
+// address family of the VTEP, so an IPv6 VTEP (flannel-v6.<VNI>) leaves 70
+// bytes instead of 50.
+func desiredVxlanMTU(devMTU int, vtepAddr net.IP) int {
+	if vtepAddr != nil && vtepAddr.To4() == nil {
+		return devMTU - vxlanOverheadIPv6
+	}
+	return devMTU - vxlanOverhead
+}
+
+// newVxlanLink builds the VXLAN link that newVXLANDevice creates or reuses.
+//
+// It does not set MTU in LinkAttrs. On some kernels a jumbo host MTU (for
+// example 9001) makes the requested VXLAN MTU exceed dev->max_mtu during
+// LinkAdd, which fails with EINVAL and leaves the device uncreated. The kernel
+// picks a default from the underlying device instead, and newVXLANDevice
+// applies the desired MTU with LinkSetMTU afterwards.
+func newVxlanLink(devAttrs *vxlanDeviceAttrs, hardwareAddr net.HardwareAddr) *netlink.Vxlan {
+	return &netlink.Vxlan{
+		LinkAttrs: netlink.LinkAttrs{
+			Name:         devAttrs.name,
+			HardwareAddr: hardwareAddr,
+		},
+		VxlanId:      int(devAttrs.vni),
+		VtepDevIndex: devAttrs.vtepIndex,
+		SrcAddr:      devAttrs.vtepAddr,
+		Port:         devAttrs.vtepPort,
+		Learning:     devAttrs.learning,
+		GBP:          devAttrs.gbp,
+	}
+}
+
 func newVXLANDevice(devAttrs *vxlanDeviceAttrs) (*vxlanDevice, error) {
 	var err error
 	hardwareAddr := devAttrs.hwAddr
@@ -56,23 +99,19 @@ func newVXLANDevice(devAttrs *vxlanDeviceAttrs) (*vxlanDevice, error) {
 		}
 	}
 
-	link := &netlink.Vxlan{
-		LinkAttrs: netlink.LinkAttrs{
-			Name:         devAttrs.name,
-			HardwareAddr: hardwareAddr,
-			MTU:          devAttrs.MTU - 50,
-		},
-		VxlanId:      int(devAttrs.vni),
-		VtepDevIndex: devAttrs.vtepIndex,
-		SrcAddr:      devAttrs.vtepAddr,
-		Port:         devAttrs.vtepPort,
-		Learning:     devAttrs.learning,
-		GBP:          devAttrs.gbp,
-	}
+	link := newVxlanLink(devAttrs, hardwareAddr)
 
 	link, err = ensureLink(link)
 	if err != nil {
 		return nil, err
+	}
+
+	wantMTU := desiredVxlanMTU(devAttrs.MTU, devAttrs.vtepAddr)
+	if link.MTU != wantMTU {
+		if err := netlink.LinkSetMTU(link, wantMTU); err != nil {
+			return nil, fmt.Errorf("failed to set VXLAN device MTU to %d: %v", wantMTU, err)
+		}
+		link.MTU = wantMTU
 	}
 
 	_, _ = sysctl.Sysctl(fmt.Sprintf("net/ipv6/conf/%s/accept_ra", devAttrs.name), "0")
