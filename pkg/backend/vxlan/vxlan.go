@@ -186,6 +186,20 @@ func parseVXLANConfig(config json.RawMessage, defaultMTU int) (VXLANConfig, erro
 			return VXLANConfig{}, err
 		}
 	}
+
+	// The VNI is a 24-bit field in the VXLAN header. Catch values the
+	// kernel cannot represent here instead of letting them wrap through
+	// the uint32 conversion or fail later with a netlink error.
+	if cfg.VNI < 1 || cfg.VNI > 16777215 {
+		return VXLANConfig{}, fmt.Errorf("invalid VXLAN backend config: VNI %d must be between 1 and 16777215", cfg.VNI)
+	}
+	// A zero port leaves the kernel default in place.
+	if cfg.Port < 0 || cfg.Port > 65535 {
+		return VXLANConfig{}, fmt.Errorf("invalid VXLAN backend config: Port %d must be between 0 and 65535", cfg.Port)
+	}
+	if cfg.MTU <= 0 {
+		return VXLANConfig{}, fmt.Errorf("invalid VXLAN backend config: MTU %d must be positive", cfg.MTU)
+	}
 	return cfg, nil
 }
 
