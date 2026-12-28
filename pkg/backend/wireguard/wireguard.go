@@ -110,32 +110,54 @@ func createWGDev(ctx context.Context, wg *sync.WaitGroup, name string, psk strin
 	return newWGDevice(&devAttrs, ctx, wg)
 }
 
-func (be *WireguardBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup, config *subnet.Config) (backend.Network, error) {
-	// Parse out configuration
-	cfg := struct {
-		ListenPort                  int
-		ListenPortV6                int
-		MTU                         int
-		PSK                         string
-		PersistentKeepaliveInterval time.Duration
-		Mode                        Mode
-	}{
+type wireguardConfig struct {
+	ListenPort                  int
+	ListenPortV6                int
+	MTU                         int
+	PSK                         string
+	PersistentKeepaliveInterval time.Duration
+	Mode                        Mode
+}
+
+func parseWireguardConfig(config json.RawMessage, defaultMTU int) (wireguardConfig, error) {
+	cfg := wireguardConfig{
 		ListenPort:                  51820,
 		ListenPortV6:                51821,
-		MTU:                         be.extIface.Iface.MTU,
+		MTU:                         defaultMTU,
 		PersistentKeepaliveInterval: 0,
 		Mode:                        Separate,
 	}
 
-	if len(config.Backend) > 0 {
-		if err := json.Unmarshal(config.Backend, &cfg); err != nil {
-			return nil, fmt.Errorf("error decoding backend config: %w", err)
+	if len(config) > 0 {
+		if err := json.Unmarshal(config, &cfg); err != nil {
+			return wireguardConfig{}, fmt.Errorf("error decoding backend config: %w", err)
 		}
+	}
+
+	if cfg.ListenPort < 1 || cfg.ListenPort > 65535 {
+		return wireguardConfig{}, fmt.Errorf("invalid ListenPort %d: must be between 1 and 65535", cfg.ListenPort)
+	}
+	if cfg.ListenPortV6 < 1 || cfg.ListenPortV6 > 65535 {
+		return wireguardConfig{}, fmt.Errorf("invalid ListenPortV6 %d: must be between 1 and 65535", cfg.ListenPortV6)
+	}
+	if cfg.MTU <= overhead {
+		return wireguardConfig{}, fmt.Errorf("invalid MTU %d: must be greater than the wireguard overhead %d", cfg.MTU, overhead)
+	}
+	if cfg.PersistentKeepaliveInterval < 0 {
+		return wireguardConfig{}, fmt.Errorf("invalid PersistentKeepaliveInterval %d: must not be negative", cfg.PersistentKeepaliveInterval)
+	}
+
+	return cfg, nil
+}
+
+func (be *WireguardBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGroup, config *subnet.Config) (backend.Network, error) {
+	cfg, err := parseWireguardConfig(config.Backend, be.extIface.Iface.MTU)
+	if err != nil {
+		return nil, err
 	}
 
 	keepalive := cfg.PersistentKeepaliveInterval * time.Second
 
-	var err error
 	var dev, v6Dev *wgDevice
 	var publicKey string
 	switch cfg.Mode {
