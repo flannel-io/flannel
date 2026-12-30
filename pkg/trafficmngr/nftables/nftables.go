@@ -19,6 +19,7 @@ package nftables
 import (
 	"context"
 	"fmt"
+	"time"
 
 	log "k8s.io/klog/v2"
 
@@ -61,15 +62,66 @@ func initTable(ctx context.Context, ipFamily knftables.Family, name string) (knf
 		return nil, fmt.Errorf("no nftables support: %v", err)
 	}
 	tx := nft.NewTransaction()
-
-	tx.Add(&knftables.Table{
-		Comment: knftables.PtrTo("rules for " + name),
-	})
+	addTable(tx, name)
 	err = nft.Run(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("nftables: couldn't initialise table %s: %v", name, err)
 	}
 	return nft, nil
+}
+
+func addTable(tx *knftables.Transaction, name string) {
+	tx.Add(&knftables.Table{
+		Comment: knftables.PtrTo("rules for " + name),
+	})
+}
+
+// chainSetupOperations is the number of operations queued by newChainTransaction
+const chainSetupOperations = 3
+
+// newChainTransaction returns a transaction that creates the table and the chain if
+// they don't exist and empties the chain. The caller only adds the rules of the chain
+// to it, so that running it again restores the chain whatever its current state is.
+func newChainTransaction(nft knftables.Interface, table string, chain *knftables.Chain) *knftables.Transaction {
+	tx := nft.NewTransaction()
+	addTable(tx, table)
+	tx.Add(chain)
+	tx.Flush(&knftables.Chain{
+		Name: chain.Name,
+	})
+	return tx
+}
+
+// ensureChain runs tx, created by newChainTransaction, every time that the chain
+// doesn't have the expected number of rules. It checks it every resyncPeriod seconds,
+// or never if resyncPeriod isn't positive.
+func ensureChain(ctx context.Context, nft knftables.Interface, chain string, tx *knftables.Transaction, resyncPeriod int) {
+	if resyncPeriod <= 0 {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(resyncPeriod) * time.Second):
+			if err := restoreChain(ctx, nft, chain, tx); err != nil {
+				log.Errorf("nftables: failed to ensure the rules of chain %s: %v", chain, err)
+			}
+		}
+	}
+}
+
+func restoreChain(ctx context.Context, nft knftables.Interface, chain string, tx *knftables.Transaction) error {
+	// ListRules doesn't return the text of the rules, so only their number is compared
+	rules, err := nft.ListRules(ctx, chain)
+	if err != nil && !knftables.IsNotFound(err) {
+		return err
+	}
+	if err == nil && len(rules) == tx.NumOperations()-chainSetupOperations {
+		return nil
+	}
+	log.Infof("nftables: the rules of chain %s were modified, restoring them", chain)
+	return nft.Run(ctx, tx)
 }
 
 // It is needed when using nftables? accept seems to be the default
@@ -78,17 +130,12 @@ func (nftm *NFTablesManager) SetupAndEnsureForwardRules(ctx context.Context,
 	flannelIPv4Network ip.IP4Net, flannelIPv6Network ip.IP6Net, resyncPeriod int) {
 	if !flannelIPv4Network.Empty() {
 		log.Infof("Changing default FORWARD chain policy to ACCEPT")
-		tx := nftm.nftv4.NewTransaction()
-
-		tx.Add(&knftables.Chain{
+		tx := newChainTransaction(nftm.nftv4, ipv4Table, &knftables.Chain{
 			Name:     forwardChain,
 			Comment:  knftables.PtrTo("chain to accept flannel traffic"),
 			Type:     knftables.PtrTo(knftables.FilterType),
 			Hook:     knftables.PtrTo(knftables.ForwardHook),
 			Priority: knftables.PtrTo(knftables.FilterPriority),
-		})
-		tx.Flush(&knftables.Chain{
-			Name: forwardChain,
 		})
 
 		tx.Add(&knftables.Rule{
@@ -109,20 +156,16 @@ func (nftm *NFTablesManager) SetupAndEnsureForwardRules(ctx context.Context,
 		if err != nil {
 			log.Errorf("nftables: couldn't setup forward rules: %v", err)
 		}
+		go ensureChain(ctx, nftm.nftv4, forwardChain, tx, resyncPeriod)
 	}
 	if !flannelIPv6Network.Empty() {
 		log.Infof("Changing default FORWARD chain policy to ACCEPT (ipv6)")
-		tx := nftm.nftv6.NewTransaction()
-
-		tx.Add(&knftables.Chain{
+		tx := newChainTransaction(nftm.nftv6, ipv6Table, &knftables.Chain{
 			Name:     forwardChain,
 			Comment:  knftables.PtrTo("chain to accept flannel traffic"),
 			Type:     knftables.PtrTo(knftables.FilterType),
 			Hook:     knftables.PtrTo(knftables.ForwardHook),
 			Priority: knftables.PtrTo(knftables.FilterPriority),
-		})
-		tx.Flush(&knftables.Chain{
-			Name: forwardChain,
 		})
 
 		tx.Add(&knftables.Rule{
@@ -143,6 +186,7 @@ func (nftm *NFTablesManager) SetupAndEnsureForwardRules(ctx context.Context,
 		if err != nil {
 			log.Errorf("nftables: couldn't setup forward rules (ipv6): %v", err)
 		}
+		go ensureChain(ctx, nftm.nftv6, forwardChain, tx, resyncPeriod)
 	}
 }
 
@@ -153,19 +197,12 @@ func (nftm *NFTablesManager) SetupAndEnsureMasqRules(ctx context.Context, flanne
 	ipMasqRandomFullyDisable bool) error {
 	if !flannelIPv4Net.Empty() {
 		log.Infof("nftables: setting up masking rules (ipv4)")
-		tx := nftm.nftv4.NewTransaction()
-
-		tx.Add(&knftables.Chain{
+		tx := newChainTransaction(nftm.nftv4, ipv4Table, &knftables.Chain{
 			Name:     postrtgChain,
 			Comment:  knftables.PtrTo("chain to manage traffic masquerading by flannel"),
 			Type:     knftables.PtrTo(knftables.NATType),
 			Hook:     knftables.PtrTo(knftables.PostroutingHook),
 			Priority: knftables.PtrTo(knftables.SNATPriority),
-		})
-		// make sure that the chain is empty before adding our rules
-		// => no need for the check and recycle part of iptables.go
-		tx.Flush(&knftables.Chain{
-			Name: postrtgChain,
 		})
 		err := nftm.addMasqRules(ctx, tx, flannelIPv4Net.String(), currentlease.Subnet.String(), knftables.IPv4Family, ipMasqRandomFullyDisable)
 		if err != nil {
@@ -175,22 +212,16 @@ func (nftm *NFTablesManager) SetupAndEnsureMasqRules(ctx context.Context, flanne
 		if err != nil {
 			return fmt.Errorf("nftables: couldn't setup masq rules: %v", err)
 		}
+		go ensureChain(ctx, nftm.nftv4, postrtgChain, tx, resyncPeriod)
 	}
 	if !flannelIPv6Net.Empty() {
 		log.Infof("nftables: setting up masking rules (ipv6)")
-		tx := nftm.nftv6.NewTransaction()
-
-		tx.Add(&knftables.Chain{
+		tx := newChainTransaction(nftm.nftv6, ipv6Table, &knftables.Chain{
 			Name:     postrtgChain,
 			Comment:  knftables.PtrTo("chain to manage traffic masquerading by flannel"),
 			Type:     knftables.PtrTo(knftables.NATType),
 			Hook:     knftables.PtrTo(knftables.PostroutingHook),
 			Priority: knftables.PtrTo(knftables.SNATPriority),
-		})
-		// make sure that the chain is empty before adding our rules
-		// => no need for the check and recycle part of iptables.go
-		tx.Flush(&knftables.Chain{
-			Name: postrtgChain,
 		})
 		err := nftm.addMasqRules(ctx, tx, flannelIPv6Net.String(), currentlease.IPv6Subnet.String(), knftables.IPv6Family, ipMasqRandomFullyDisable)
 		if err != nil {
@@ -200,6 +231,7 @@ func (nftm *NFTablesManager) SetupAndEnsureMasqRules(ctx context.Context, flanne
 		if err != nil {
 			return fmt.Errorf("nftables: couldn't setup masq rules: %v", err)
 		}
+		go ensureChain(ctx, nftm.nftv6, postrtgChain, tx, resyncPeriod)
 	}
 	return nil
 }
