@@ -72,10 +72,13 @@ func (be *ExtensionBackend) RegisterNetwork(ctx context.Context, wg *sync.WaitGr
 		if err := json.Unmarshal(config.Backend, &cfg); err != nil {
 			return nil, fmt.Errorf("error decoding backend config: %v", err)
 		}
-		n.preStartupCommand = cfg.PreStartupCommand
-		n.postStartupCommand = cfg.PostStartupCommand
-		n.subnetAddCommand = cfg.SubnetAddCommand
-		n.subnetRemoveCommand = cfg.SubnetRemoveCommand
+		// Trim so a whitespace-only command counts as unset below; otherwise
+		// it passes the len(...) > 0 checks and strings.Fields yields no
+		// fields to run.
+		n.preStartupCommand = strings.TrimSpace(cfg.PreStartupCommand)
+		n.postStartupCommand = strings.TrimSpace(cfg.PostStartupCommand)
+		n.subnetAddCommand = strings.TrimSpace(cfg.SubnetAddCommand)
+		n.subnetRemoveCommand = strings.TrimSpace(cfg.SubnetRemoveCommand)
 	}
 
 	data := []byte{}
